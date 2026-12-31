@@ -277,7 +277,7 @@ Anon key публичный (защита через RLS), service_role нигд
   - парсит HTML myfin.by с браузерным User-Agent; чистая функция парсинга в `supabase/functions/rates/parse.ts` (тестируемая без Deno API);
   - дата курса — сегодня в `Europe/Minsk` (`YYYY-MM-DD`);
   - кэш: если за сегодня в `exchange_rates` есть запись со свежестью ≤ 15 минут — вернуть из БД; иначе запросить myfin.by (таймаут ~10 с), upsert в БД, вернуть; при ошибке сети/парсинга — вернуть последний сохранённый курс с `stale: true`, если совсем нет данных — HTTP 502 с `{error}`;
-  - CORS: `OPTIONS` + `Access-Control-Allow-Origin: *`, методы `POST, OPTIONS`, заголовки `authorization, x-apikey, content-type, x-client-info`;
+  - CORS: `OPTIONS` + `Access-Control-Allow-Origin: *`, методы `POST, OPTIONS`, заголовки `authorization, apikey, x-apikey, content-type, x-client-info`;
   - успешный ответ JSON:
     ```json
     {

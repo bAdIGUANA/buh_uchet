@@ -22,7 +22,7 @@ const BROWSER_UA =
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'authorization, x-apikey, content-type, x-client-info',
+  'Access-Control-Allow-Headers': 'authorization, apikey, x-apikey, content-type, x-client-info',
 };
 
 interface RateRow {

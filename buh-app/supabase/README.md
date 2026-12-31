@@ -611,7 +611,7 @@ rollback;
   если сохранённых курсов нет — HTTP 502 `{ "error": "..." }`.
 - CORS: `OPTIONS` → 204, `Access-Control-Allow-Origin: *`,
   `Access-Control-Allow-Methods: POST, OPTIONS`,
-  `Access-Control-Allow-Headers: authorization, x-apikey, content-type, x-client-info`.
+  `Access-Control-Allow-Headers: authorization, apikey, x-apikey, content-type, x-client-info`.
 - JWT-проверка включена (Supabase `verify_jwt` по умолчанию `true`) — фронтенд
   вызывает `supabase.functions.invoke('rates')` с access token пользователя.
 - Секреты не хранятся в коде: `SUPABASE_URL` и `SUPABASE_SERVICE_ROLE_KEY`
