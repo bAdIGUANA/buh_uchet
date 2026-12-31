@@ -49,8 +49,8 @@ const txs: AnalyticsTx[] = [
   tx('2026-12-05', 'income', 5000000, 'c4', 'u2'),
   tx('2026-12-10', 'expense', 10000, null, null),
   tx('2026-12-10', 'expense', 20000, 'c3', 'u3'), // участник не из списка
-  tx('2026-11-30', 'expense', 99900, 'c1', 'u1'), // другой месяц
-  tx('2026-12-31', 'income', 100000, 'c4', 'u1'),
+  tx('2026-11-24', 'expense', 99900, 'c1', 'u1'), // другой месяц (24 ноября — ещё ноябрь)
+  tx('2026-12-24', 'income', 100000, 'c4', 'u1'), // последний день декабря (учётный месяц 25.11–24.12)
 ];
 
 describe('monthTotals / filterMonth', () => {
@@ -126,19 +126,21 @@ describe('totalsByMember', () => {
 });
 
 describe('dailyExpenses', () => {
-  it('возвращает все дни месяца, включая нулевые', () => {
+  it('возвращает все дни учётного месяца (25.11–24.12), включая нулевые', () => {
     const days = dailyExpenses(txs, '2026-12');
-    expect(days).toHaveLength(31);
-    expect(days[0]).toMatchObject({ day: 1, date: '2026-12-01', amountMinor: 200000 });
-    expect(days[4]).toMatchObject({ day: 5, amountMinor: 30000 });
-    expect(days[9]).toMatchObject({ day: 10, amountMinor: 30000 });
-    expect(days[1]).toMatchObject({ day: 2, amountMinor: 0 });
+    expect(days).toHaveLength(30);
+    expect(days[0]).toMatchObject({ day: 25, date: '2026-11-25', amountMinor: 0 });
+    expect(days[6]).toMatchObject({ day: 1, date: '2026-12-01', amountMinor: 200000 });
+    expect(days[10]).toMatchObject({ day: 5, amountMinor: 30000 });
+    expect(days[15]).toMatchObject({ day: 10, amountMinor: 30000 });
+    expect(days[29]).toMatchObject({ day: 24, date: '2026-12-24', amountMinor: 0 });
     expect(days.reduce((s, d) => s + d.amountMinor, 0)).toBe(260000);
   });
 
-  it('февраль високосного года — 29 дней', () => {
-    expect(dailyExpenses([], '2024-02')).toHaveLength(29);
-    expect(dailyExpenses([], '2026-02')).toHaveLength(28);
+  it('длина учётного месяца зависит от февраля', () => {
+    expect(dailyExpenses([], '2026-03')).toHaveLength(28);
+    expect(dailyExpenses([], '2024-03')).toHaveLength(29);
+    expect(dailyExpenses([], '2026-02')).toHaveLength(31);
   });
 });
 
@@ -149,7 +151,7 @@ describe('monthlySummary', () => {
     expect(s.totals.expenses).toBe(260000);
     expect(s.expenseCategories).toHaveLength(4);
     expect(s.expenseByMember).toHaveLength(3);
-    expect(s.dailyExpenses).toHaveLength(31);
+    expect(s.dailyExpenses).toHaveLength(30);
   });
 });
 

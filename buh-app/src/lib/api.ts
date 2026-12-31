@@ -238,11 +238,14 @@ export async function addCategory(
   kind: TxType,
   color: string,
   sortOrder: number,
-): Promise<void> {
-  const { error } = await requireSupabase()
+): Promise<Category> {
+  const { data, error } = await requireSupabase()
     .from('categories')
-    .insert({ family_id: familyId, name: name.trim(), kind, color, sort_order: sortOrder });
+    .insert({ family_id: familyId, name: name.trim(), kind, color, sort_order: sortOrder })
+    .select('*')
+    .single();
   if (error) throw error;
+  return data as Category;
 }
 
 export async function renameCategory(id: string, name: string): Promise<void> {

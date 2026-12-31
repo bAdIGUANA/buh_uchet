@@ -1,11 +1,12 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { createTransaction, updateTransaction } from '../lib/api';
+import { addCategory, createTransaction, updateTransaction } from '../lib/api';
 import { isValidIsoDate, localToday, formatDateRu } from '../lib/dates';
 import { friendlyError } from '../lib/errors';
 import { currencySymbol, formatMoney } from '../lib/format';
 import { minorToInput, parseAmountToMinor } from '../lib/money';
 import { convertToBaseMinor, rateFor, type RatesResponse } from '../lib/rates';
 import {
+  CATEGORY_PALETTE,
   CURRENCIES,
   type Currency,
   type FamilyContext,
@@ -93,6 +94,10 @@ export function TransactionModal({
   const [description, setDescription] = useState(transaction?.description ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [categoryBusy, setCategoryBusy] = useState(false);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
 
   const categoriesForType = useMemo(
     () => data.categories.filter((c) => c.kind === type),
@@ -126,12 +131,48 @@ export function TransactionModal({
   function changeType(next: TxType) {
     if (next === type) return;
     setType(next);
+    setAddingCategory(false);
+    setNewCategoryName('');
+    setCategoryError(null);
     // Категория должна соответствовать типу операции (требование БД)
     setCategoryId((prev) => {
       if (!prev) return prev;
       const cat = data.categories.find((c) => c.id === prev);
       return cat && cat.kind === next ? prev : '';
     });
+  }
+
+  async function handleAddCategory() {
+    if (categoryBusy || busy) return;
+    const name = newCategoryName.trim();
+    if (!name) {
+      setCategoryError('Введите название категории');
+      return;
+    }
+    if (name.length > 60) {
+      setCategoryError('Название должно быть не длиннее 60 символов');
+      return;
+    }
+    if (categoriesForType.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
+      setCategoryError('Такая категория уже есть');
+      return;
+    }
+    setCategoryBusy(true);
+    setCategoryError(null);
+    try {
+      const sameKind = data.categories.filter((c) => c.kind === type);
+      const color = CATEGORY_PALETTE[sameKind.length % CATEGORY_PALETTE.length] ?? '#64748b';
+      const sortOrder = sameKind.reduce((max, c) => Math.max(max, c.sort_order), 0) + 10;
+      const created = await addCategory(data.family.id, name, type, color, sortOrder);
+      setCategoryId(created.id);
+      setAddingCategory(false);
+      setNewCategoryName('');
+      await onSaved();
+    } catch (err) {
+      setCategoryError(friendlyError(err, 'Не удалось добавить категорию. Попробуйте ещё раз.'));
+    } finally {
+      setCategoryBusy(false);
+    }
   }
 
   interface BaseFields {
@@ -282,14 +323,19 @@ export function TransactionModal({
   return (
     <Modal
       title={isEdit ? 'Редактирование операции' : 'Новая операция'}
-      onClose={busy ? () => undefined : onClose}
-      dismissable={!busy}
+      onClose={busy || categoryBusy ? () => undefined : onClose}
+      dismissable={!busy && !categoryBusy}
       footer={
         <>
-          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy || categoryBusy}>
             Отмена
           </button>
-          <button type="submit" form="tx-form" className="btn btn--primary" disabled={busy || rateUnavailable}>
+          <button
+            type="submit"
+            form="tx-form"
+            className="btn btn--primary"
+            disabled={busy || categoryBusy || rateUnavailable}
+          >
             {busy ? 'Сохранение…' : isEdit ? 'Сохранить' : 'Добавить'}
           </button>
         </>
@@ -304,7 +350,7 @@ export function TransactionModal({
             className={`segmented__btn${type === 'expense' ? ' is-active segmented__btn--expense' : ''}`}
             aria-pressed={type === 'expense'}
             onClick={() => changeType('expense')}
-            disabled={busy}
+            disabled={busy || categoryBusy}
           >
             Расход
           </button>
@@ -313,7 +359,7 @@ export function TransactionModal({
             className={`segmented__btn${type === 'income' ? ' is-active segmented__btn--income' : ''}`}
             aria-pressed={type === 'income'}
             onClick={() => changeType('income')}
-            disabled={busy}
+            disabled={busy || categoryBusy}
           >
             Доход
           </button>
@@ -428,15 +474,31 @@ export function TransactionModal({
             />
           </div>
           <div className="field">
-            <label className="field__label" htmlFor="tx-category">
-              Категория
-            </label>
+            <div className="field__label-row">
+              <label className="field__label" htmlFor="tx-category">
+                Категория
+              </label>
+              <button
+                type="button"
+                className="link-btn category-add-toggle"
+                aria-expanded={addingCategory}
+                aria-controls="tx-new-category-box"
+                onClick={() => {
+                  setAddingCategory((v) => !v);
+                  setNewCategoryName('');
+                  setCategoryError(null);
+                }}
+                disabled={busy || categoryBusy}
+              >
+                {addingCategory ? 'Отмена' : '+ Своя категория'}
+              </button>
+            </div>
             <select
               id="tx-category"
               className="input select"
               value={categoryId}
               onChange={(e) => setCategoryId(e.target.value)}
-              disabled={busy}
+              disabled={busy || categoryBusy}
             >
               <option value="">Без категории</option>
               {categoriesForType.map((c) => (
@@ -445,6 +507,51 @@ export function TransactionModal({
                 </option>
               ))}
             </select>
+            {addingCategory && (
+              <div className="category-add-box" id="tx-new-category-box">
+                <div className="category-add-row">
+                  <input
+                    id="tx-new-category"
+                    className="input"
+                    type="text"
+                    maxLength={60}
+                    placeholder={type === 'expense' ? 'Например, Спорт' : 'Например, Подработка'}
+                    aria-label="Название новой категории"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleAddCategory();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setAddingCategory(false);
+                        setNewCategoryName('');
+                        setCategoryError(null);
+                      }
+                    }}
+                    disabled={busy || categoryBusy}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--small"
+                    onClick={() => void handleAddCategory()}
+                    disabled={busy || categoryBusy}
+                  >
+                    {categoryBusy ? '…' : 'Добавить'}
+                  </button>
+                </div>
+                {categoryError && (
+                  <div className="field__hint category-add-error" role="alert">
+                    {categoryError}
+                  </div>
+                )}
+                <div className="field__hint">
+                  Категория появится в разделе «{type === 'expense' ? 'Расходы' : 'Доходы'}» и сразу выберется.
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

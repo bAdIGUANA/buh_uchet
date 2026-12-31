@@ -13,6 +13,7 @@ import {
   localToday,
   monthLabel,
   monthRange,
+  monthRangeLabel,
   shiftMonth,
   shiftWeek,
   startOfWeekIso,
@@ -98,6 +99,7 @@ export function Reports({
       const h = maxDaily > 0 ? (d.amountMinor / maxDaily) * PLOT_H : 0;
       return {
         ...d,
+        index: i,
         x: PAD_L + i * slot + (slot - barW) / 2,
         y: PAD_T + PLOT_H - h,
         w: barW,
@@ -105,9 +107,9 @@ export function Reports({
         cx: PAD_L + i * slot + slot / 2,
       };
     });
-    const labelDays = new Set<number>([1, 10, 20, n]);
-    for (let d = 5; d < n; d += 5) labelDays.add(d);
-    return { bars, slot, labelDays };
+    const labelIndices = new Set<number>([0, n - 1]);
+    for (let i = 5; i < n - 1; i += 5) labelIndices.add(i);
+    return { bars, slot, labelIndices };
   }, [daily, maxDaily]);
 
   function shiftRange(delta: number) {
@@ -136,10 +138,11 @@ export function Reports({
     notify(`Экспортировано: ${formatOperationsCount(subjectTxs.length)}`);
   }
 
-  const chartTitle = isWeek ? 'Расходы по дням недели' : 'Расходы по дням месяца';
+  const monthRangeText = monthRangeLabel(month);
+  const chartTitle = isWeek ? 'Расходы по дням недели' : 'Расходы по дням периода';
   const chartAria = isWeek
     ? `Расходы по дням недели ${rangeLabel}, максимум за день ${formatMoney(maxDaily, 'BYN')}`
-    : `Расходы по дням месяца ${monthLabel(month).toLowerCase()}, максимум за день ${formatMoney(maxDaily, 'BYN')}`;
+    : `Расходы по дням периода ${monthLabel(month).toLowerCase()} (${monthRangeText}), максимум за день ${formatMoney(maxDaily, 'BYN')}`;
 
   return (
     <div className="page">
@@ -188,7 +191,14 @@ export function Reports({
               <IconChevronLeft />
             </button>
             <div className="month-switch__label" aria-live="polite">
-              {rangeLabel}
+              {isWeek ? (
+                rangeLabel
+              ) : (
+                <>
+                  <span>{monthLabel(month)}</span>
+                  <span className="month-switch__range">{monthRangeText}</span>
+                </>
+              )}
             </div>
             <button
               type="button"
@@ -221,7 +231,10 @@ export function Reports({
         </div>
       </section>
 
-      <section className="stats" aria-label={`Итоги за ${rangeLabel.toLowerCase()}`}>
+      <section
+        className="stats"
+        aria-label={`Итоги за ${isWeek ? rangeLabel.toLowerCase() : `${monthLabel(month).toLowerCase()} (${monthRangeText})`}`}
+      >
         <div className="stat card">
           <div className="stat__label">Расходы</div>
           <div className="stat__value stat__value--expense">{formatMoney(expenses, 'BYN')}</div>
@@ -336,7 +349,7 @@ export function Reports({
                         {weekdayShortRu(b.date)}
                       </text>
                     ) : (
-                      chart.labelDays.has(b.day) && (
+                      chart.labelIndices.has(b.index) && (
                         <text x={b.cx} y={CHART_H - 8} textAnchor="middle" className="chart__label">
                           {b.day}
                         </text>

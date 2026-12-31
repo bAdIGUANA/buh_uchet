@@ -1,4 +1,4 @@
-import { monthLabel, shiftMonth } from '../lib/dates';
+import { monthLabel, monthRangeLabel, shiftMonth } from '../lib/dates';
 import { IconChevronLeft, IconChevronRight } from './ui';
 
 export function MonthSwitcher({
@@ -21,7 +21,8 @@ export function MonthSwitcher({
         <IconChevronLeft />
       </button>
       <div className="month-switch__label" aria-live="polite">
-        {monthLabel(month)}
+        <span>{monthLabel(month)}</span>
+        <span className="month-switch__range">{monthRangeLabel(month)}</span>
       </div>
       <button
         type="button"

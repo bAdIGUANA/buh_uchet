@@ -361,10 +361,12 @@ describe('QA: dates', () => {
     expect(daysInMonthKey('2026-12')).toBe(31);
   });
 
-  it('formatDateWithWeekday и monthOf', () => {
+  it('formatDateWithWeekday и monthOf (учётный месяц с 25-го)', () => {
     expect(formatDateWithWeekday('2026-12-31')).toBe('31 декабря 2026, четверг');
     expect(formatDateWithWeekday('2027-01-01')).toBe('1 января 2027, пятница');
-    expect(monthOf('2026-12-31')).toBe('2026-12');
+    expect(monthOf('2026-12-24')).toBe('2026-12');
+    expect(monthOf('2026-12-25')).toBe('2027-01');
+    expect(monthOf('2026-12-31')).toBe('2027-01');
     expect(monthOf('2026-01-01')).toBe('2026-01');
   });
 
@@ -375,10 +377,12 @@ describe('QA: dates', () => {
     expect(parseDateRu('01.12.2026, 14:35')).toBeNull(); // запятая после даты не поддерживается
   });
 
-  it('localToday и currentMonthKey на границе года (локальное время)', () => {
+  it('localToday и currentMonthKey на границе года (локальное время, смена 25-го)', () => {
+    const dec24 = new Date(2026, 11, 24, 23, 59, 59);
+    expect(currentMonthKey(dec24)).toBe('2026-12');
     const nye = new Date(2026, 11, 31, 23, 59, 59);
     expect(localToday(nye)).toBe('2026-12-31');
-    expect(currentMonthKey(nye)).toBe('2026-12');
+    expect(currentMonthKey(nye)).toBe('2027-01');
     const jan1 = new Date(2027, 0, 1, 0, 0, 1);
     expect(localToday(jan1)).toBe('2027-01-01');
     expect(currentMonthKey(jan1)).toBe('2027-01');
@@ -476,14 +480,15 @@ describe('QA: parseCsv / serializeCsv — края', () => {
 describe('QA: analytics — целостность сумм и неизвестные ссылки', () => {
   const txs: AnalyticsTx[] = [
     tx({ type: 'expense', amount_minor: 123456789012, occurred_on: '2026-12-01', category_id: 'food', paid_by: 'u1' }),
-    tx({ type: 'expense', amount_minor: 987654321098, occurred_on: '2026-12-31', category_id: 'food', paid_by: 'u2' }),
+    // Учётный декабрь 2026: 25.11–24.12; 24.12 — последний день периода
+    tx({ type: 'expense', amount_minor: 987654321098, occurred_on: '2026-12-24', category_id: 'food', paid_by: 'u2' }),
     tx({ type: 'expense', amount_minor: 101, occurred_on: '2026-12-15', category_id: 'deleted-cat', paid_by: 'u3-gone' }),
     tx({ type: 'expense', amount_minor: 202, occurred_on: '2026-12-15', category_id: null, paid_by: null }),
     tx({ type: 'income', amount_minor: 5000000000000, occurred_on: '2026-12-10', category_id: 'salary', paid_by: 'u1' }),
-    // соседние месяцы / годы не должны попадать в декабрь 2026
-    tx({ type: 'expense', amount_minor: 999999, occurred_on: '2026-11-30', category_id: 'food', paid_by: 'u1' }),
-    tx({ type: 'expense', amount_minor: 888888, occurred_on: '2027-01-01', category_id: 'food', paid_by: 'u1' }),
-    tx({ type: 'income', amount_minor: 777777, occurred_on: '2025-12-31', category_id: 'salary', paid_by: 'u1' }),
+    // соседние учётные месяцы / годы не должны попадать в декабрь 2026
+    tx({ type: 'expense', amount_minor: 999999, occurred_on: '2026-11-24', category_id: 'food', paid_by: 'u1' }),
+    tx({ type: 'expense', amount_minor: 888888, occurred_on: '2026-12-25', category_id: 'food', paid_by: 'u1' }),
+    tx({ type: 'income', amount_minor: 777777, occurred_on: '2025-12-24', category_id: 'salary', paid_by: 'u1' }),
   ];
   const cats = [
     { id: 'food', name: 'Продукты', color: '#f97316', kind: 'expense' as const },
@@ -525,17 +530,17 @@ describe('QA: analytics — целостность сумм и неизвест�
     ]);
   });
 
-  it('dailyExpenses: только расходы нужного месяца по своим дням; сумма дней = расходы месяца', () => {
+  it('dailyExpenses: только расходы нужного учётного месяца по своим дням; сумма дней = расходы месяца', () => {
     const days = dailyExpenses(txs, month);
-    expect(days).toHaveLength(31);
-    expect(days[0].date).toBe('2026-12-01');
-    expect(days[30].date).toBe('2026-12-31');
-    expect(days[0].amountMinor).toBe(123456789012);
-    expect(days[30].amountMinor).toBe(987654321098);
-    expect(days[14].amountMinor).toBe(101 + 202);
+    expect(days).toHaveLength(30);
+    expect(days[0].date).toBe('2026-11-25');
+    expect(days[29].date).toBe('2026-12-24');
+    expect(days[6].amountMinor).toBe(123456789012); // 1 декабря
+    expect(days[29].amountMinor).toBe(987654321098); // 24 декабря
+    expect(days[20].amountMinor).toBe(101 + 202); // 15 декабря
     expect(days.reduce((s, d) => s + d.amountMinor, 0)).toBe(monthTotals(txs, month).expenses);
-    expect(dailyExpenses(txs, '2024-02')).toHaveLength(29);
-    expect(dailyExpenses(txs, '2026-02')).toHaveLength(28);
+    expect(dailyExpenses(txs, '2026-03')).toHaveLength(28);
+    expect(dailyExpenses(txs, '2024-03')).toHaveLength(29);
   });
 
   it('monthlySummary согласован: категории, участники и дни дают одинаковый итог', () => {

@@ -90,7 +90,7 @@ export function Settings({
   const [editName, setEditName] = useState('');
   const [editBusy, setEditBusy] = useState(false);
 
-  async function run(action: () => Promise<void>, okMessage?: string): Promise<boolean> {
+  async function run<T>(action: () => Promise<T>, okMessage?: string): Promise<boolean> {
     try {
       await action();
       await onReload(true);

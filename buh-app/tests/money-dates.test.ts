@@ -11,6 +11,7 @@ import {
   localToday,
   monthLabel,
   monthRange,
+  monthRangeLabel,
   parseDateRu,
   shiftMonth,
   shiftWeek,
@@ -121,7 +122,9 @@ describe('локальные даты и месяцы', () => {
   });
 
   it('monthKey / shiftMonth / подписи', () => {
-    expect(currentMonthKey(new Date(2026, 11, 31, 23, 59))).toBe('2026-12');
+    // Учётный месяц начинается 25-го: 24 декабря — ещё декабрь, 31 декабря — уже январь.
+    expect(currentMonthKey(new Date(2026, 11, 24, 23, 59))).toBe('2026-12');
+    expect(currentMonthKey(new Date(2026, 11, 31, 23, 59))).toBe('2027-01');
     expect(shiftMonth('2026-01', -1)).toBe('2025-12');
     expect(shiftMonth('2026-12', 1)).toBe('2027-01');
     expect(monthLabel('2026-12')).toBe('Декабрь 2026');
@@ -202,9 +205,11 @@ describe('format', () => {
     ]);
     expect(weekDays('2026-12-28').map(weekdayShortRu)).toEqual(['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс']);
 
-    expect(monthRange('2026-12')).toEqual({ start: '2026-12-01', end: '2026-12-31' });
-    expect(monthRange('2024-02')).toEqual({ start: '2024-02-01', end: '2024-02-29' });
-    expect(monthRange('2026-02')).toEqual({ start: '2026-02-01', end: '2026-02-28' });
+    expect(monthRange('2026-12')).toEqual({ start: '2026-11-25', end: '2026-12-24' });
+    expect(monthRange('2024-02')).toEqual({ start: '2024-01-25', end: '2024-02-24' });
+    expect(monthRange('2026-02')).toEqual({ start: '2026-01-25', end: '2026-02-24' });
+    expect(monthRange('2027-01')).toEqual({ start: '2026-12-25', end: '2027-01-24' });
+    expect(monthRangeLabel('2027-01')).toBe('25 дек 2026 — 24 янв 2027');
 
     expect(dayMonthGenitive('2026-12-01')).toBe('1 декабря');
     expect(dayMonthGenitive('2027-01-05')).toBe('5 января');

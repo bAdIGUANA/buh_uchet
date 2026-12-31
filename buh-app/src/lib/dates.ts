@@ -67,18 +67,30 @@ export function isMonthKey(value: string): boolean {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
+/** Зарплатный месяц начинается 25-го числа: 25 дек–24 янв = январь. */
+export const ACCOUNTING_MONTH_START_DAY = 25;
+
+function offsetMonthKey(monthKey: string, delta: number): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  const total = y * 12 + (m - 1) + delta;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
 export function monthOf(dateStr: string): string {
-  return dateStr.slice(0, 7);
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
+  if (!match) return dateStr.slice(0, 7);
+  const key = `${match[1]}-${match[2]}`;
+  return Number(match[3]) >= ACCOUNTING_MONTH_START_DAY ? offsetMonthKey(key, 1) : key;
 }
 
 export function currentMonthKey(now: Date = new Date()): string {
-  return `${String(now.getFullYear()).padStart(4, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return monthOf(localToday(now));
 }
 
 export function shiftMonth(monthKey: string, delta: number): string {
-  const [y, m] = monthKey.split('-').map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return currentMonthKey(d);
+  return offsetMonthKey(monthKey, delta);
 }
 
 export function daysInMonthKey(monthKey: string): number {
@@ -175,10 +187,16 @@ export function weekRangeLabel(start: string, end: string): string {
   return y1 === y2 ? `${left} — ${right}` : `${left} ${y1} — ${right}`;
 }
 
-/** Диапазон месяца: первый и последний день (YYYY-MM-DD). */
+/** Учётный месяц: с 25-го предыдущего месяца по 24-е включительно (YYYY-MM-DD). */
 export function monthRange(monthKey: string): { start: string; end: string } {
-  const days = daysInMonthKey(monthKey);
-  return { start: `${monthKey}-01`, end: `${monthKey}-${String(days).padStart(2, '0')}` };
+  const prev = offsetMonthKey(monthKey, -1);
+  return { start: `${prev}-25`, end: `${monthKey}-24` };
+}
+
+/** «25 дек 2026 — 24 янв 2027» */
+export function monthRangeLabel(monthKey: string): string {
+  const { start, end } = monthRange(monthKey);
+  return weekRangeLabel(start, end);
 }
 
 /** 7 дат недели Пн–Вс, начиная с start (понедельник). */
