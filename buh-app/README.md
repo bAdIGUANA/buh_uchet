@@ -79,7 +79,7 @@ buh-app/
   docs/QA_V1_1.md        отчёт независимой проверки v1.1 (актуальный)
   docs/QA_BACKEND.md     отчёт по SQL/RLS/RPC
   docs/QA_REPORT.md      отчёт независимой проверки MVP + статус исправлений v1.1
-  docs/QA_UI.md          отчёт по интерфейсу/PWA; скриншоты в docs/screenshots/ (v1) и docs/screenshots-v1.1/ (актуальные)
+  docs/QA_UI.md          отчёт по интерфейсу/PWA (скриншоты удалены по запросу пользователя)
   supabase/              SQL-миграции, Edge Function rates и README по базе
   src/                   React-приложение
     lib/rates.ts         клиент курсов myfin.by (кэш, валидация, пересчёт в BYN)
