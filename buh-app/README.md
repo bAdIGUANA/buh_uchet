@@ -18,7 +18,7 @@
 
 ## Локальный запуск
 
-Нужен Node.js 22+.
+Нужен Node.js 22.12+ (проверено на Node 26.15.1).
 
 ```sh
 cd buh-app
@@ -36,6 +36,15 @@ npm test -- --run            # unit-тесты (Vitest)
 npm run build                # tsc --noEmit + production-сборка в dist/
 npm run preview              # локальный просмотр production-сборки
 ```
+
+Дополнительные проверки (опционально, см. `docs/QA_REPORT.md`):
+
+```sh
+bash tests/sql/run_local_smoke.sh      # RLS/RPC/ограничения на локальном PostgreSQL 17 (mock auth, временная БД)
+node tests/e2e/qa-browser-smoke.mjs    # собранное приложение в headless Chrome с mock Supabase (нужен Chrome)
+```
+
+Первый запуск SQL-smoke требует локальный PostgreSQL 17 на `PGHOST`/`PGPORT` (по умолчанию — сокет и порт 55432 из QA-окружения; переопределяются переменными `PGHOST`, `PGPORT`, `PG_BIN`). Результаты независимой проверки, известные ограничения и что ещё нужно проверить на реальном Supabase/iPhone — в [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## База данных (Supabase)
 
@@ -60,6 +69,6 @@ buh-app/
   docs/QA_REPORT.md      отчёт независимой проверки
   supabase/              SQL-миграция и README по базе
   src/                   React-приложение
-  tests/                 unit-тесты
+  tests/                 unit-тесты (Vitest), tests/sql (SQL-smoke), tests/e2e (браузерный smoke)
   public/                manifest, service worker, иконки
 ```
