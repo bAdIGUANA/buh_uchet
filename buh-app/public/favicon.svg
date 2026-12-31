@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Семейный бюджет">
+  <rect width="100" height="100" rx="22" fill="#2563eb"/>
+  <rect x="22" y="25" width="50" height="17" rx="6" fill="#bfdbfe"/>
+  <rect x="20" y="32" width="60" height="41" rx="7.5" fill="#ffffff"/>
+  <rect x="60" y="46.5" width="20" height="12" rx="6" fill="#fbbf24"/>
+  <circle cx="68.5" cy="52.5" r="2.3" fill="#1d4ed8"/>
+</svg>
