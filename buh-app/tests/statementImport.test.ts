@@ -112,7 +112,12 @@ describe('buildImportRows: правило знака', () => {
       type: 'expense',
       amount_minor: 123456,
       occurred_on: '2026-12-01',
-      currency: 'RUB',
+      currency: 'BYN',
+      base_currency: 'BYN',
+      base_amount_minor: 123456,
+      exchange_rate: 1,
+      rate_date: '2026-12-01',
+      rate_source: 'base',
       source: 'csv_import',
       paid_by: 'user-1',
       created_by: 'user-1',
@@ -120,6 +125,15 @@ describe('buildImportRows: правило знака', () => {
       raw_text: null,
       needs_review: true,
       category_id: null,
+    });
+    expect(res.inserts[1]).toMatchObject({
+      amount_minor: 5000000,
+      currency: 'BYN',
+      base_currency: 'BYN',
+      base_amount_minor: 5000000,
+      exchange_rate: 1,
+      rate_date: '2026-12-02',
+      rate_source: 'base',
     });
   });
 
@@ -258,15 +272,22 @@ describe('buildImportRows: ошибки строк и пустые строки'
 });
 
 describe('external_id и дедупликация', () => {
-  it('из колонки ID берётся как есть', () => {
+  it('ID из колонки оборачивается в область счёта: csv:<accountId>:id:<rawId>', () => {
     const res = buildImportRows([['2026-12-01', '-100', 'Магазин', 'OP-123']], {
       ...baseOptions,
       mapping: { ...emptyMapping(), date: 0, amount: 1, description: 2, externalId: 3 },
     });
-    expect(res.rows[0].externalId).toBe('OP-123');
+    expect(res.rows[0].externalId).toBe('csv:acc-1:id:OP-123');
+    const other = buildImportRows([['2026-12-01', '-100', 'Магазин', 'OP-123']], {
+      ...baseOptions,
+      accountId: 'acc-2',
+      mapping: { ...emptyMapping(), date: 0, amount: 1, description: 2, externalId: 3 },
+    });
+    expect(other.rows[0].externalId).toBe('csv:acc-2:id:OP-123');
+    expect(other.rows[0].externalId).not.toBe(res.rows[0].externalId);
   });
 
-  it('без ID — стабильный хэш от date|amount|description[|balance]', () => {
+  it('без ID — стабильный хэш от date|amount|description[|balance], привязанный к счёту', () => {
     const rows = [
       ['2026-12-01', '-100', 'Магазин'],
       ['2026-12-01', '-100', 'Магазин'],
@@ -280,11 +301,29 @@ describe('external_id и дедупликация', () => {
     expect(ids[0]).not.toBe(ids[2]);
     expect(ids[0]).not.toBe(ids[3]);
     expect(ids[0]).not.toBe(ids[4]);
-    expect(ids[0]).toMatch(/^csv:[0-9a-f]{16}$/);
+    expect(ids[0]).toMatch(/^csv:acc-1:[0-9a-f]{16}$/);
     expect(res.inserts[0].external_id).toBe(ids[0]);
-    // повторный импорт того же файла даёт те же ID
+    // повторный импорт того же файла в тот же счёт даёт те же ID
     const again = buildImportRows(rows, baseOptions);
     expect(again.rows.map((r) => r.externalId)).toEqual(ids);
+  });
+
+  it('тот же файл в другом счёте получает другие external_id (BUG-M2)', () => {
+    const rows = [
+      ['2026-12-01', '-100', 'Магазин'],
+      ['2026-12-02', '-250,50', 'Кофе', 'BAL-1'],
+    ];
+    const a = buildImportRows(rows, { ...baseOptions, accountId: 'acc-card' });
+    const b = buildImportRows(rows, { ...baseOptions, accountId: 'acc-deposit' });
+    const none = buildImportRows(rows, { ...baseOptions, accountId: null });
+    expect(a.rows.map((r) => r.externalId)).not.toEqual(b.rows.map((r) => r.externalId));
+    expect(a.rows[0].externalId).toMatch(/^csv:acc-card:[0-9a-f]{16}$/);
+    expect(b.rows[0].externalId).toMatch(/^csv:acc-deposit:[0-9a-f]{16}$/);
+    expect(none.rows[0].externalId).toMatch(/^csv:none:[0-9a-f]{16}$/);
+    // внутри одного счёта ID стабильны
+    expect(buildImportRows(rows, { ...baseOptions, accountId: 'acc-card' }).rows.map((r) => r.externalId)).toEqual(
+      a.rows.map((r) => r.externalId),
+    );
   });
 
   it('balance участвует в хэше, только если колонка выбрана и заполнена', () => {
@@ -317,33 +356,68 @@ describe('round-trip: экспорт → импорт', () => {
   const txs: Transaction[] = [
     {
       id: 't1', family_id: 'fam-1', account_id: 'acc-1', category_id: 'cat-food', type: 'expense',
-      amount_minor: 123456, currency: 'RUB', occurred_on: '2026-12-01', description: 'Пятёрочка; "акция"',
+      amount_minor: 123456, currency: 'BYN', base_currency: 'BYN', base_amount_minor: 123456,
+      exchange_rate: 1, rate_date: '2026-12-01', rate_source: 'base', occurred_on: '2026-12-01',
+      description: 'Пятёрочка; "акция"',
       paid_by: 'user-1', source: 'manual', external_id: null, raw_text: null, needs_review: false,
       created_by: 'user-1', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z',
     },
     {
       id: 't2', family_id: 'fam-1', account_id: 'acc-1', category_id: 'cat-salary', type: 'income',
-      amount_minor: 5000000, currency: 'RUB', occurred_on: '2026-12-02', description: 'Зарплата\nза декабрь',
+      amount_minor: 5000000, currency: 'BYN', base_currency: 'BYN', base_amount_minor: 5000000,
+      exchange_rate: 1, rate_date: '2026-12-02', rate_source: 'base', occurred_on: '2026-12-02',
+      description: 'Зарплата\nза декабрь',
       paid_by: 'user-1', source: 'manual', external_id: null, raw_text: null, needs_review: false,
       created_by: 'user-1', created_at: '2026-12-02T10:00:00Z', updated_at: '2026-12-02T10:00:00Z',
     },
     {
       id: 't3', family_id: 'fam-1', account_id: null, category_id: null, type: 'expense',
-      amount_minor: 5, currency: 'RUB', occurred_on: '2026-12-03', description: '',
+      amount_minor: 5, currency: 'BYN', base_currency: 'BYN', base_amount_minor: 5,
+      exchange_rate: 1, rate_date: '2026-12-03', rate_source: 'base', occurred_on: '2026-12-03',
+      description: '',
       paid_by: null, source: 'csv_import', external_id: 'old-id', raw_text: null, needs_review: true,
       created_by: null, created_at: '2026-12-03T10:00:00Z', updated_at: '2026-12-03T10:00:00Z',
     },
   ];
 
-  it('CSV содержит BOM, «;», отрицательные расходы и положительные доходы', () => {
+  it('CSV содержит BOM, «;», BYN, отрицательные расходы и положительные доходы', () => {
     const csv = exportTransactionsCsv(txs, lookup);
     expect(csv.charCodeAt(0)).toBe(0xfeff);
     const lines = csv.slice(1).split('\r\n');
     expect(lines[0]).toBe('Дата;Тип;Сумма;Валюта;Категория;Счёт;Кто;Описание;Источник');
-    expect(lines[1]).toBe('2026-12-01;Расход;-1234,56;RUB;Продукты;Карта;Анна;"Пятёрочка; ""акция""";manual');
-    expect(lines[2].startsWith('2026-12-02;Доход;50000,00;RUB;Зарплата;Карта;Анна;')).toBe(true);
+    expect(lines[1]).toBe('2026-12-01;Расход;-1234,56;BYN;Продукты;Карта;Анна;"Пятёрочка; ""акция""";manual');
+    expect(lines[2].startsWith('2026-12-02;Доход;50000,00;BYN;Зарплата;Карта;Анна;')).toBe(true);
     expect(lines[2].endsWith(';manual')).toBe(true);
-    expect(lines[3]).toBe('2026-12-03;Расход;-0,05;RUB;;;;;csv_import');
+    expect(lines[3]).toBe('2026-12-03;Расход;-0,05;BYN;;;;;csv_import');
+  });
+
+  it('иностранная операция экспортируется в базовой BYN (base_amount_minor), а не в исходной валюте', () => {
+    const foreign: Transaction = {
+      ...txs[0],
+      id: 't-usd',
+      amount_minor: 10000, // 100,00 USD
+      currency: 'USD',
+      base_amount_minor: 30280, // 302,80 BYN по курсу 3,028
+      exchange_rate: 3.028,
+      rate_date: '2026-12-01',
+      rate_source: 'myfin.by',
+    };
+    const csv = exportTransactionsCsv([foreign], lookup);
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines[1].startsWith('2026-12-01;Расход;-302,80;BYN;Продукты;Карта;Анна;')).toBe(true);
+    const parsed = parseCsv(decodeCsvBytes(new TextEncoder().encode(csv)));
+    const table = splitStatement(parsed.rows);
+    const res = buildImportRows(table.dataRows, {
+      mapping: autoDetectMapping(table.headers),
+      typeRule: 'sign',
+      categories,
+      familyId: 'fam-1',
+      accountId: 'acc-1',
+      userId: 'user-1',
+      startRowNumber: table.startRowNumber,
+    });
+    expect(res.errors).toEqual([]);
+    expect(res.rows[0].amountMinor).toBe(30280);
   });
 
   it('экспорт читается импортом по правилу знака без потерь', () => {

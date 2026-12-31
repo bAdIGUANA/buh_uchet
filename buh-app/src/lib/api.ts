@@ -4,16 +4,21 @@ import type {
   Account,
   AccountKind,
   Category,
+  Currency,
   Family,
   FamilyContext,
   FamilyMember,
+  RateSource,
   Transaction,
   TransactionInsert,
   TransactionUpdate,
   TxType,
 } from './types';
 
-const TX_LIST_LIMIT = 1000;
+/** Размер страницы выборки операций (лимит Supabase/PostgREST по умолчанию — 1000 строк). */
+export const TX_PAGE_SIZE = 1000;
+/** Предохранитель пагинации: больше не загружаем, чтобы не повесить вкладку; в UI показывается предупреждение. */
+export const TX_LOAD_CAP = 50_000;
 const IMPORT_CHUNK = 500;
 
 // ---------- Аутентификация ----------
@@ -25,11 +30,36 @@ export async function signInWithEmail(email: string, password: string): Promise<
   return data.session;
 }
 
+/**
+ * Куда Supabase отправит пользователя после подтверждения email.
+ * Vite base у нас относительный ('./'), поэтому разворачиваем его относительно текущего URL
+ * страницы (подпапка GitHub Pages сохраняется), гарантируя завершающий слэш.
+ */
+export function resolveEmailRedirectTo(
+  baseUrl: string | undefined = import.meta.env.BASE_URL,
+  locationHref: string = typeof window !== 'undefined' ? window.location.href : '',
+): string {
+  const base = (baseUrl ?? '').trim() || './';
+  if (!locationHref) {
+    if (/^https?:\/\//i.test(base)) return base.endsWith('/') ? base : `${base}/`;
+    return base.startsWith('/') ? (base.endsWith('/') ? base : `${base}/`) : '/';
+  }
+  const url = new URL(base, locationHref);
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
+  url.search = '';
+  url.hash = '';
+  return url.href;
+}
+
 export async function signUpWithEmail(
   email: string,
   password: string,
 ): Promise<{ session: Session | null; needsEmailConfirmation: boolean }> {
-  const { data, error } = await requireSupabase().auth.signUp({ email: email.trim(), password });
+  const { data, error } = await requireSupabase().auth.signUp({
+    email: email.trim(),
+    password,
+    options: { emailRedirectTo: resolveEmailRedirectTo() },
+  });
   if (error) throw error;
   return { session: data.session ?? null, needsEmailConfirmation: !data.session };
 }
@@ -46,6 +76,52 @@ export async function getCurrentSession(): Promise<Session | null> {
 }
 
 // ---------- Загрузка контекста семьи ----------
+
+/**
+ * Все операции семьи с пагинацией по 1000 строк (PostgREST не отдаёт больше за один запрос).
+ * Порядок стабильный (дата/создание/ id), дубли по id отбрасываются. Если достигнут
+ * TX_LOAD_CAP и в базе ещё есть строки — truncated=true (UI обязан предупредить пользователя).
+ */
+async function fetchAllTransactions(
+  sb: ReturnType<typeof requireSupabase>,
+  familyId: string,
+): Promise<{ rows: Transaction[]; truncated: boolean }> {
+  const rows: Transaction[] = [];
+  const seen = new Set<string>();
+  let from = 0;
+  let truncated = false;
+
+  const query = () =>
+    sb
+      .from('transactions')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('occurred_on', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true });
+
+  for (;;) {
+    const { data, error } = await query().range(from, from + TX_PAGE_SIZE - 1);
+    if (error) throw error;
+    const page = (data ?? []) as Transaction[];
+    for (const row of page) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        rows.push(row);
+      }
+    }
+    if (page.length < TX_PAGE_SIZE) break;
+    from += page.length;
+    if (rows.length >= TX_LOAD_CAP) {
+      // Проверяем, есть ли ещё строки за пределами лимита, чтобы не врать в предупреждении.
+      const probe = await query().range(from, from);
+      if (probe.error) throw probe.error;
+      truncated = (probe.data ?? []).length > 0;
+      break;
+    }
+  }
+  return { rows, truncated };
+}
 
 /** Возвращает семью пользователя (первую) и все её данные или null, если семьи ещё нет. */
 export async function fetchFamilyContext(userId: string): Promise<FamilyContext | null> {
@@ -73,19 +149,14 @@ export async function fetchFamilyContext(userId: string): Promise<FamilyContext 
     created_at: row.created_at,
   };
 
-  const [membersRes, accountsRes, categoriesRes, transactionsRes] = await Promise.all([
+  const txPromise = fetchAllTransactions(sb, family.id);
+  const [membersRes, accountsRes, categoriesRes, txRes] = await Promise.all([
     sb.from('family_members').select('*').eq('family_id', family.id).order('created_at', { ascending: true }),
     sb.from('accounts').select('*').eq('family_id', family.id).order('created_at', { ascending: true }),
     sb.from('categories').select('*').eq('family_id', family.id).order('sort_order', { ascending: true }).order('name', { ascending: true }),
-    sb
-      .from('transactions')
-      .select('*')
-      .eq('family_id', family.id)
-      .order('occurred_on', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(TX_LIST_LIMIT),
+    txPromise,
   ]);
-  const firstError = membersRes.error || accountsRes.error || categoriesRes.error || transactionsRes.error;
+  const firstError = membersRes.error || accountsRes.error || categoriesRes.error;
   if (firstError) throw firstError;
 
   return {
@@ -94,7 +165,8 @@ export async function fetchFamilyContext(userId: string): Promise<FamilyContext 
     members: (membersRes.data ?? []) as FamilyMember[],
     accounts: (accountsRes.data ?? []) as Account[],
     categories: (categoriesRes.data ?? []) as Category[],
-    transactions: (transactionsRes.data ?? []) as Transaction[],
+    transactions: txRes.rows,
+    transactionsTruncated: txRes.truncated,
   };
 }
 
@@ -190,13 +262,45 @@ export type NewTransactionInput = Pick<
   'family_id' | 'account_id' | 'category_id' | 'type' | 'amount_minor' | 'occurred_on' | 'description' | 'paid_by'
 > & {
   created_by: string;
+  currency?: Currency;
+  base_currency?: 'BYN';
+  base_amount_minor?: number;
+  exchange_rate?: number;
+  rate_date?: string;
+  rate_source?: RateSource;
 };
 
 export async function createTransaction(input: NewTransactionInput): Promise<Transaction> {
+  const { currency: rawCurrency, base_amount_minor, exchange_rate, rate_date, rate_source, ...rest } = input;
+  const currency: Currency = rawCurrency ?? 'BYN';
+
+  let base: Pick<TransactionInsert, 'base_currency' | 'base_amount_minor' | 'exchange_rate' | 'rate_date' | 'rate_source'>;
+  if (currency === 'BYN') {
+    base = {
+      base_currency: 'BYN',
+      base_amount_minor: rest.amount_minor,
+      exchange_rate: 1,
+      rate_date: rest.occurred_on,
+      rate_source: 'base',
+    };
+  } else {
+    if (!exchange_rate || exchange_rate <= 0 || base_amount_minor == null || base_amount_minor <= 0) {
+      throw new Error('Не указан курс валюты для операции. Обновите курсы и попробуйте ещё раз.');
+    }
+    base = {
+      base_currency: 'BYN',
+      base_amount_minor,
+      exchange_rate,
+      rate_date: rate_date ?? rest.occurred_on,
+      rate_source: rate_source ?? 'myfin.by',
+    };
+  }
+
   const insert: TransactionInsert = {
-    ...input,
-    description: input.description.trim(),
-    currency: 'RUB',
+    ...rest,
+    description: rest.description.trim(),
+    currency,
+    ...base,
     source: 'manual',
     external_id: null,
     raw_text: null,
@@ -222,21 +326,27 @@ export async function deleteTransaction(id: string): Promise<void> {
 
 /**
  * Импорт пачками: upsert с onConflict 'family_id,source,external_id' и ignoreDuplicates —
- * дубликаты молча пропускаются. Возвращает число вставленных и всего попытанных строк.
+ * дубликаты молча пропускаются. Возвращает число вставленных, всего попытанных строк
+ * и external_id реально вставленных строк (нужны, чтобы посчитать, сколько новых строк требует проверки).
  */
-export async function importTransactions(rows: TransactionInsert[]): Promise<{ inserted: number; total: number }> {
+export async function importTransactions(
+  rows: TransactionInsert[],
+): Promise<{ inserted: number; total: number; insertedExternalIds: string[] }> {
   const sb = requireSupabase();
   let inserted = 0;
+  const insertedExternalIds: string[] = [];
   for (let i = 0; i < rows.length; i += IMPORT_CHUNK) {
     const chunk = rows.slice(i, i + IMPORT_CHUNK);
     const { data, error } = await sb
       .from('transactions')
       .upsert(chunk, { onConflict: 'family_id,source,external_id', ignoreDuplicates: true })
-      .select('id');
+      .select('id, external_id');
     if (error) throw error;
-    inserted += Array.isArray(data) ? data.length : 0;
+    const insertedRows = Array.isArray(data) ? (data as { id?: string; external_id?: string | null }[]) : [];
+    inserted += insertedRows.length;
+    for (const row of insertedRows) {
+      if (row && typeof row.external_id === 'string') insertedExternalIds.push(row.external_id);
+    }
   }
-  return { inserted, total: rows.length };
+  return { inserted, total: rows.length, insertedExternalIds };
 }
-
-export { TX_LIST_LIMIT };

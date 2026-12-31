@@ -5,7 +5,7 @@ import { Dashboard } from './components/Dashboard';
 import { ImportWizard } from './components/ImportWizard';
 import { Layout, type Tab } from './components/Layout';
 import { Onboarding } from './components/Onboarding';
-import { Reports } from './components/Reports';
+import { Reports, type ReportPeriod } from './components/Reports';
 import { Settings } from './components/Settings';
 import { TransactionModal } from './components/TransactionModal';
 import { Transactions } from './components/Transactions';
@@ -14,6 +14,7 @@ import { deleteTransaction, fetchFamilyContext, getCurrentSession, signOut } fro
 import { currentMonthKey } from './lib/dates';
 import { friendlyError } from './lib/errors';
 import { requireSupabase, supabaseConfigError } from './lib/supabase';
+import { useRates } from './lib/useRates';
 import type { FamilyContext, Transaction, TxType } from './lib/types';
 
 type CtxState =
@@ -34,7 +35,7 @@ function ConfigScreen({ message }: { message: string }) {
       <div className="auth-card card">
         <div className="auth-brand">
           <div className="brand-mark" aria-hidden="true">
-            ₽
+            Br
           </div>
           <div>
             <h1 className="auth-title">Нужна настройка Supabase</h1>
@@ -59,8 +60,10 @@ function ConfigScreen({ message }: { message: string }) {
             <code>npm run build</code>.
           </p>
           <p>
-            Если приложение уже развёрнуто на GitHub Pages, добавьте эти переменные в Secrets репозитория и
-            перезапустите деплой.
+            Если приложение уже развёрнуто на GitHub Pages, добавьте эти переменные в{' '}
+            <strong>Variables</strong> репозитория (Settings → Secrets and variables → Actions → Variables) и
+            перезапустите деплой. Workflow читает именно <code>vars.VITE_SUPABASE_URL</code> и{' '}
+            <code>vars.VITE_SUPABASE_ANON_KEY</code>, а не Secrets.
           </p>
         </div>
       </div>
@@ -74,10 +77,12 @@ function AppInner() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('dashboard');
   const [month, setMonth] = useState(currentMonthKey());
+  const [reportsPeriod, setReportsPeriod] = useState<ReportPeriod>('week');
   const [txModal, setTxModal] = useState<{ tx?: Transaction; type?: TxType } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [toast, setToast] = useState<{ id: number; text: string; kind: 'ok' | 'error' } | null>(null);
   const reqRef = useRef(0);
+  const ratesState = useRates(Boolean(session));
 
   const notify = useCallback((text: string, kind: 'ok' | 'error' = 'ok') => {
     setToast({ id: Date.now(), text, kind });
@@ -114,22 +119,24 @@ function AppInner() {
   const userId = session?.user.id ?? null;
 
   const loadContext = useCallback(
-    async (silent = false): Promise<void> => {
-      if (!userId) return;
+    async (silent = false): Promise<boolean> => {
+      if (!userId) return false;
       const reqId = ++reqRef.current;
       if (!silent) setCtxState({ status: 'loading' });
       try {
         const data = await fetchFamilyContext(userId);
-        if (reqId !== reqRef.current) return;
+        if (reqId !== reqRef.current) return false;
         setCtxState(data ? { status: 'ready', data } : { status: 'empty' });
+        return true;
       } catch (err) {
-        if (reqId !== reqRef.current) return;
+        if (reqId !== reqRef.current) return false;
         const message = friendlyError(
           err,
           'Не удалось загрузить данные семьи. Проверьте подключение к интернету и попробуйте ещё раз.',
         );
         if (silent) notify(message, 'error');
         else setCtxState({ status: 'error', message });
+        return false;
       }
     },
     [userId, notify],
@@ -143,6 +150,16 @@ function AppInner() {
     }
     void loadContext();
   }, [userId, loadContext]);
+
+  // L6: тихое обновление контекста при возврате на вкладку (данные с другого устройства).
+  useEffect(() => {
+    if (ctxState.status !== 'ready' || typeof document === 'undefined') return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void loadContext(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [ctxState.status, loadContext]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -247,7 +264,9 @@ function AppInner() {
       <>
         <Onboarding
           defaultName={typeof metaName === 'string' ? metaName : ''}
-          onDone={() => loadContext()}
+          onDone={() => {
+            void loadContext();
+          }}
           onLogout={() => void handleLogout()}
         />
         {toastEl}
@@ -274,6 +293,16 @@ function AppInner() {
             onImport={() => setImportOpen(true)}
             onEdit={(tx) => setTxModal({ tx })}
             onOpenTransactions={() => setTab('transactions')}
+            onOpenWeekReport={() => {
+              setReportsPeriod('week');
+              setTab('reports');
+            }}
+            rates={ratesState.data}
+            ratesError={ratesState.error}
+            ratesLoading={ratesState.loading}
+            ratesFromCache={ratesState.fromCache}
+            ratesSavedAt={ratesState.savedAt}
+            onRefreshRates={() => void ratesState.refresh()}
           />
         )}
         {tab === 'transactions' && (
@@ -288,7 +317,16 @@ function AppInner() {
             notify={notify}
           />
         )}
-        {tab === 'reports' && <Reports data={data} month={month} onMonthChange={setMonth} notify={notify} />}
+        {tab === 'reports' && (
+          <Reports
+            data={data}
+            month={month}
+            onMonthChange={setMonth}
+            period={reportsPeriod}
+            onPeriodChange={setReportsPeriod}
+            notify={notify}
+          />
+        )}
         {tab === 'settings' && (
           <Settings
             data={data}
@@ -297,6 +335,12 @@ function AppInner() {
             onReload={loadContext}
             onLogout={() => void handleLogout()}
             notify={notify}
+            rates={ratesState.data}
+            ratesError={ratesState.error}
+            ratesLoading={ratesState.loading}
+            ratesFromCache={ratesState.fromCache}
+            ratesSavedAt={ratesState.savedAt}
+            onRefreshRates={() => void ratesState.refresh()}
           />
         )}
       </Layout>
@@ -308,6 +352,12 @@ function AppInner() {
           userId={userId ?? ''}
           transaction={txModal.tx}
           initialType={txModal.type}
+          rates={ratesState.data}
+          ratesLoading={ratesState.loading}
+          ratesError={ratesState.error}
+          ratesFromCache={ratesState.fromCache}
+          ratesSavedAt={ratesState.savedAt}
+          onRefreshRates={() => void ratesState.refresh()}
           onClose={() => setTxModal(null)}
           onSaved={handleSaved}
           notify={notify}

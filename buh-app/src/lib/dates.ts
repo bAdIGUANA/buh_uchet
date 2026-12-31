@@ -132,3 +132,68 @@ export function addDaysIso(dateStr: string, days: number): string {
 export function compareIsoDesc(a: string, b: string): number {
   return a < b ? 1 : a > b ? -1 : 0;
 }
+
+// ---------- Недели (понедельник–воскресенье, локальные даты) ----------
+
+const MONTHS_GENITIVE_SHORT = [
+  'янв', 'фев', 'мар', 'апр', 'мая', 'июн',
+  'июл', 'авг', 'сен', 'окт', 'ноя', 'дек',
+];
+
+const WEEKDAYS_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+
+/** Понедельник недели, содержащей dateStr (YYYY-MM-DD). */
+export function startOfWeekIso(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const wd = new Date(y, m - 1, d).getDay(); // 0 = воскресенье
+  const offset = (wd + 6) % 7;
+  return addDaysIso(dateStr, -offset);
+}
+
+/** Воскресенье недели, содержащей dateStr (YYYY-MM-DD). */
+export function endOfWeekIso(dateStr: string): string {
+  return addDaysIso(startOfWeekIso(dateStr), 6);
+}
+
+/** Сдвиг недели на delta недель; возвращает понедельник новой недели. */
+export function shiftWeek(start: string, delta: number): string {
+  return startOfWeekIso(addDaysIso(start, delta * 7));
+}
+
+/** Текущая неделя (пн–вс) по локальной дате. */
+export function currentWeekRange(now: Date = new Date()): { start: string; end: string } {
+  const start = startOfWeekIso(localToday(now));
+  return { start, end: endOfWeekIso(start) };
+}
+
+/** «30 дек — 5 янв 2027» */
+export function weekRangeLabel(start: string, end: string): string {
+  const [y1, m1, d1] = start.split('-').map(Number);
+  const [y2, m2, d2] = end.split('-').map(Number);
+  const left = `${d1} ${MONTHS_GENITIVE_SHORT[m1 - 1] ?? ''}`;
+  const right = `${d2} ${MONTHS_GENITIVE_SHORT[m2 - 1] ?? ''} ${y2}`;
+  return y1 === y2 ? `${left} — ${right}` : `${left} ${y1} — ${right}`;
+}
+
+/** Диапазон месяца: первый и последний день (YYYY-MM-DD). */
+export function monthRange(monthKey: string): { start: string; end: string } {
+  const days = daysInMonthKey(monthKey);
+  return { start: `${monthKey}-01`, end: `${monthKey}-${String(days).padStart(2, '0')}` };
+}
+
+/** 7 дат недели Пн–Вс, начиная с start (понедельник). */
+export function weekDays(start: string): string[] {
+  return Array.from({ length: 7 }, (_, i) => addDaysIso(start, i));
+}
+
+/** «1 декабря» (без года, родительный падеж). */
+export function dayMonthGenitive(dateStr: string): string {
+  const [, m, d] = dateStr.split('-').map(Number);
+  return `${d} ${MONTHS_GENITIVE[m - 1] ?? ''}`;
+}
+
+/** Короткий день недели: «пн», «вт», … */
+export function weekdayShortRu(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return WEEKDAYS_SHORT[new Date(y, m - 1, d).getDay()];
+}

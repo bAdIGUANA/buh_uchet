@@ -83,7 +83,7 @@ export function Onboarding({
       <div className="auth-card card">
         <div className="auth-brand">
           <div className="brand-mark" aria-hidden="true">
-            ₽
+            Br
           </div>
           <div>
             <h1 className="auth-title">Добро пожаловать!</h1>

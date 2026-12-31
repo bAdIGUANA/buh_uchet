@@ -19,7 +19,8 @@ export type Delimiter = (typeof DELIMITERS)[number];
 
 /**
  * Определяет разделитель по первым непустым строкам (вне кавычек).
- * При равенстве приоритет: «;», затем «,», затем таб.
+ * При равенстве приоритет: табуляция, затем «;», затем «,» — иначе беззаголовочный
+ * 2-колоночный TSV с десятичными запятыми определялся бы как «,» (BUG-L1).
  */
 export function detectDelimiter(input: string): Delimiter {
   const text = stripBom(input);
@@ -63,7 +64,7 @@ export function detectDelimiter(input: string): Delimiter {
   finishLine();
 
   let best: Delimiter = ';';
-  for (const d of DELIMITERS) {
+  for (const d of ['\t', ';', ','] as Delimiter[]) {
     if (counts[d] > counts[best]) best = d;
   }
   return best;
@@ -143,6 +144,14 @@ export function parseCsv(input: string, delimiter?: Delimiter): ParsedCsv {
 /** Строка полностью пустая (все ячейки — пробелы/пустые). */
 export function isEmptyRow(row: string[]): boolean {
   return row.every((cell) => cell.trim() === '');
+}
+
+/**
+ * Защита от CSV-инъекции формул (Excel): текстовые значения, начинающиеся с = + - @,
+ * получают префикс-апостроф. Числовые/датовые колонки не трогаем.
+ */
+export function sanitizeCsvText(value: string): string {
+  return /^[=+\-@]/.test(value) ? `'${value}` : value;
 }
 
 /** RFC4180-экранирование ячейки. */

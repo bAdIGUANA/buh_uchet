@@ -13,6 +13,7 @@ import { downloadCsv, exportTransactionsCsv } from '../lib/csvExport';
 import { localToday } from '../lib/dates';
 import { friendlyError } from '../lib/errors';
 import { formatOperationsCount } from '../lib/format';
+import type { RatesResponse } from '../lib/rates';
 import {
   ACCOUNT_KIND_LABELS,
   ACCOUNT_KINDS,
@@ -23,11 +24,13 @@ import {
   type FamilyContext,
   type TxType,
 } from '../lib/types';
+import { RatesBlock } from './RatesBlock';
 import {
   ConfirmDialog,
   IconCopy,
   IconDownload,
   IconRefresh,
+  TruncatedNote,
 } from './ui';
 
 type EditTarget = { type: 'account' | 'category'; id: string } | null;
@@ -39,17 +42,30 @@ export function Settings({
   onReload,
   onLogout,
   notify,
+  rates,
+  ratesError,
+  ratesLoading,
+  ratesFromCache,
+  ratesSavedAt,
+  onRefreshRates,
 }: {
   data: FamilyContext;
   userId: string;
   userEmail: string;
-  onReload: (silent?: boolean) => Promise<void>;
+  onReload: (silent?: boolean) => Promise<boolean>;
   onLogout: () => void;
   notify: (text: string, kind?: 'ok' | 'error') => void;
+  rates: RatesResponse | null;
+  ratesError: string | null;
+  ratesLoading: boolean;
+  ratesFromCache: boolean;
+  ratesSavedAt: string | null;
+  onRefreshRates: () => void;
 }) {
   const { family, me } = data;
   const isOwner = me.role === 'owner';
 
+  const [refreshing, setRefreshing] = useState(false);
   const [regenOpen, setRegenOpen] = useState(false);
   const [regenBusy, setRegenBusy] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -83,6 +99,17 @@ export function Settings({
     } catch (err) {
       notify(friendlyError(err, 'Не удалось выполнить действие. Попробуйте ещё раз.'), 'error');
       return false;
+    }
+  }
+
+  async function refreshData() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const ok = await onReload(true);
+      if (ok) notify('Данные обновлены');
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -288,7 +315,18 @@ export function Settings({
     <div className="page">
       <div className="page__head">
         <h1 className="page__title">Настройки</h1>
+        <button
+          type="button"
+          className="btn btn--ghost btn--small"
+          onClick={() => void refreshData()}
+          disabled={refreshing}
+        >
+          <IconRefresh width={18} height={18} />
+          <span>{refreshing ? 'Обновляем…' : 'Обновить данные'}</span>
+        </button>
       </div>
+
+      <TruncatedNote show={data.transactionsTruncated} />
 
       {/* ---------- Семья ---------- */}
       <section className="card" aria-labelledby="set-family-title">
@@ -573,6 +611,17 @@ export function Settings({
         </p>
       </section>
 
+      {/* ---------- Курсы валют ---------- */}
+      <RatesBlock
+        id="set-rates"
+        rates={rates}
+        error={ratesError}
+        loading={ratesLoading}
+        fromCache={ratesFromCache}
+        savedAt={ratesSavedAt}
+        onRefresh={onRefreshRates}
+      />
+
       {/* ---------- Данные и аккаунт ---------- */}
       <section className="card" aria-labelledby="set-data-title">
         <div className="card__head">
@@ -595,6 +644,9 @@ export function Settings({
             Выйти из аккаунта
           </button>
         </div>
+        <p className="muted small">
+          Экспорт всегда в BYN (базовой валюте семьи): иностранные операции пересчитываются по сохранённому курсу.
+        </p>
       </section>
 
       {/* ---------- Диалоги ---------- */}

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { downloadCsv, exportTransactionsCsv } from '../lib/csvExport';
 import { formatDateWithWeekday, localToday, monthOf } from '../lib/dates';
-import { formatOperationsCount, formatSignedMoney } from '../lib/format';
+import { formatMoney, formatOperationsCount, formatSignedMoney } from '../lib/format';
 import type { FamilyContext, Transaction, TxType } from '../lib/types';
 import { MonthSwitcher } from './MonthSwitcher';
 import {
@@ -11,6 +11,7 @@ import {
   IconPlus,
   IconTrash,
   IconUpload,
+  TruncatedNote,
 } from './ui';
 
 type Period = 'month' | 'all';
@@ -153,6 +154,8 @@ export function Transactions({
         </div>
       </div>
 
+      <TruncatedNote show={data.transactionsTruncated} />
+
       <section className="card filters" aria-label="Период и фильтры">
         <div className="filters__top">
           <div className="segmented segmented--compact" role="group" aria-label="Период">
@@ -256,9 +259,6 @@ export function Transactions({
             </button>
           )}
         </div>
-        {period === 'all' && data.transactions.length >= 1000 && (
-          <p className="hint-box">Загружены последние 1000 операций — более ранние в список не попадают.</p>
-        )}
       </section>
 
       {data.transactions.length === 0 ? (
@@ -315,13 +315,15 @@ export function Transactions({
                   const member = tx.paid_by ? memberById.get(tx.paid_by) : undefined;
                   const title = cat?.name ?? 'Без категории';
                   const meta = [acc?.name, member?.display_name].filter(Boolean).join(' · ');
+                  const money = formatSignedMoney(tx.amount_minor, tx.type, tx.currency);
+                  const foreign = tx.currency !== 'BYN';
                   return (
                     <li key={tx.id} className="tx-row">
                       <button
                         type="button"
                         className="tx-row__main"
                         onClick={() => onEdit(tx)}
-                        aria-label={`${title}${tx.description ? `, ${tx.description}` : ''}, ${formatSignedMoney(tx.amount_minor, tx.type)}. Изменить`}
+                        aria-label={`${title}${tx.description ? `, ${tx.description}` : ''}, ${money}${foreign ? `, примерно ${formatMoney(tx.base_amount_minor, 'BYN')}` : ''}. Изменить`}
                       >
                         <span className="dot" style={{ background: cat?.color ?? '#94a3b8' }} aria-hidden="true" />
                         <span className="tx-row__info">
@@ -334,13 +336,16 @@ export function Transactions({
                           {meta && <span className="tx-row__meta">{meta}</span>}
                         </span>
                         <span className={`tx-row__amount tx-row__amount--${tx.type}`}>
-                          {formatSignedMoney(tx.amount_minor, tx.type)}
+                          {money}
+                          {foreign && (
+                            <span className="tx-base-amount">≈ {formatMoney(tx.base_amount_minor, 'BYN')}</span>
+                          )}
                         </span>
                       </button>
                       <button
                         type="button"
                         className="icon-btn icon-btn--danger tx-row__delete"
-                        aria-label={`Удалить операцию: ${title}, ${formatSignedMoney(tx.amount_minor, tx.type)}`}
+                        aria-label={`Удалить операцию: ${title}, ${money}${foreign ? `, примерно ${formatMoney(tx.base_amount_minor, 'BYN')}` : ''}`}
                         onClick={() => setDeleting(tx)}
                       >
                         <IconTrash width={20} height={20} />
@@ -361,7 +366,10 @@ export function Transactions({
             <>
               <p>
                 <strong>{deleting.type === 'expense' ? 'Расход' : 'Доход'} на{' '}
-                {formatSignedMoney(deleting.amount_minor, deleting.type)}</strong>{' '}
+                {formatSignedMoney(deleting.amount_minor, deleting.type, deleting.currency)}</strong>{' '}
+                {deleting.currency !== 'BYN' && (
+                  <> (≈ {formatMoney(deleting.base_amount_minor, 'BYN')})</>
+                )}{' '}
                 от {formatDateWithWeekday(deleting.occurred_on)}.
               </p>
               {deleting.description && <p className="muted">«{deleting.description}»</p>}

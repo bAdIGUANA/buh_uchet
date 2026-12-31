@@ -3,14 +3,23 @@ import { formatMinorForCsv, minorToInput, parseAmountToMinor } from '../src/lib/
 import {
   addDaysIso,
   currentMonthKey,
+  currentWeekRange,
+  dayMonthGenitive,
+  endOfWeekIso,
   formatDateRu,
   isValidIsoDate,
   localToday,
   monthLabel,
+  monthRange,
   parseDateRu,
   shiftMonth,
+  shiftWeek,
+  startOfWeekIso,
+  weekDays,
+  weekRangeLabel,
+  weekdayShortRu,
 } from '../src/lib/dates';
-import { formatMoney, formatPercent, pluralRu } from '../src/lib/format';
+import { formatMoney, formatPercent, formatSignedMoney, pluralRu } from '../src/lib/format';
 
 describe('parseAmountToMinor', () => {
   const cases: [string, number | null][] = [
@@ -128,11 +137,78 @@ describe('локальные даты и месяцы', () => {
 });
 
 describe('format', () => {
-  it('formatMoney и formatPercent', () => {
-    expect(formatMoney(123456)).toBe('1 234,56 ₽');
-    expect(formatMoney(-5000)).toBe('-50,00 ₽');
+  it('formatMoney: BYN по умолчанию, символы валют, ru-RU, типографский минус', () => {
+    expect(formatMoney(123456)).toBe('1 234,56 Br');
+    expect(formatMoney(123456, 'BYN')).toBe('1 234,56 Br');
+    expect(formatMoney(-5000)).toBe('−50,00 Br');
+    expect(formatMoney(123456, 'USD')).toBe('1 234,56 $');
+    expect(formatMoney(123456, 'EUR')).toBe('1 234,56 €');
+    expect(formatMoney(123456, 'RUB')).toBe('1 234,56 ₽');
+    expect(formatMoney(123456, 'BYN', false)).toBe('1 234,56');
+    expect(formatMoney(0, 'USD')).toBe('0,00 $');
+    expect(formatMoney(-5, 'EUR')).toBe('−0,05 €');
     expect(formatPercent(33.333)).toBe('33,3%');
     expect(formatPercent(100)).toBe('100%');
+  });
+
+  it('formatSignedMoney: знак по типу операции и валюта', () => {
+    expect(formatSignedMoney(123456, 'expense')).toBe('−1 234,56 Br');
+    expect(formatSignedMoney(123456, 'income')).toBe('+1 234,56 Br');
+    expect(formatSignedMoney(10000, 'expense', 'USD')).toBe('−100,00 $');
+    expect(formatSignedMoney(50000, 'income', 'RUB')).toBe('+500,00 ₽');
+    expect(formatSignedMoney(-10000, 'expense', 'EUR')).toBe('−100,00 €');
+  });
+
+  it('недельные и диапазонные помощники дат (локальные даты)', () => {
+    // 31.12.2026 — четверг; неделя 28.12.2026 (пн) – 03.01.2027 (вс)
+    expect(startOfWeekIso('2026-12-31')).toBe('2026-12-28');
+    expect(endOfWeekIso('2026-12-31')).toBe('2027-01-03');
+    expect(weekRangeLabel('2026-12-28', '2027-01-03')).toBe('28 дек 2026 — 3 янв 2027');
+    expect(weekRangeLabel('2026-12-30', '2027-01-05')).toBe('30 дек 2026 — 5 янв 2027');
+    expect(weekRangeLabel('2026-12-07', '2026-12-13')).toBe('7 дек — 13 дек 2026');
+
+    // Понедельник и воскресенье остаются в своей неделе
+    expect(startOfWeekIso('2026-12-28')).toBe('2026-12-28');
+    expect(endOfWeekIso('2026-12-28')).toBe('2027-01-03');
+    expect(startOfWeekIso('2027-01-03')).toBe('2026-12-28');
+    expect(endOfWeekIso('2027-01-03')).toBe('2027-01-03');
+    // Воскресенье — конец недели, следующий день — новый понедельник
+    expect(startOfWeekIso('2026-03-01')).toBe('2026-02-23');
+    expect(endOfWeekIso('2026-03-01')).toBe('2026-03-01');
+    // Високосный февраль
+    expect(startOfWeekIso('2024-03-01')).toBe('2024-02-26');
+    expect(endOfWeekIso('2024-03-01')).toBe('2024-03-03');
+
+    expect(shiftWeek('2026-12-28', 1)).toBe('2027-01-04');
+    expect(shiftWeek('2026-12-28', -1)).toBe('2026-12-21');
+    expect(shiftWeek('2026-12-28', 0)).toBe('2026-12-28');
+
+    const range = currentWeekRange(new Date(2026, 11, 31, 23, 59, 59));
+    expect(range).toEqual({ start: '2026-12-28', end: '2027-01-03' });
+    // локальная полночь 1 января 2027 (пятница) — та же неделя
+    expect(currentWeekRange(new Date(2027, 0, 1, 0, 0, 1))).toEqual({
+      start: '2026-12-28',
+      end: '2027-01-03',
+    });
+
+    expect(weekDays('2026-12-28')).toEqual([
+      '2026-12-28',
+      '2026-12-29',
+      '2026-12-30',
+      '2026-12-31',
+      '2027-01-01',
+      '2027-01-02',
+      '2027-01-03',
+    ]);
+    expect(weekDays('2026-12-28').map(weekdayShortRu)).toEqual(['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс']);
+
+    expect(monthRange('2026-12')).toEqual({ start: '2026-12-01', end: '2026-12-31' });
+    expect(monthRange('2024-02')).toEqual({ start: '2024-02-01', end: '2024-02-29' });
+    expect(monthRange('2026-02')).toEqual({ start: '2026-02-01', end: '2026-02-28' });
+
+    expect(dayMonthGenitive('2026-12-01')).toBe('1 декабря');
+    expect(dayMonthGenitive('2027-01-05')).toBe('5 января');
+    expect(weekdayShortRu('2026-12-31')).toBe('чт');
   });
 
   it('pluralRu', () => {

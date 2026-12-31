@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
   dailyExpenses,
+  dailyExpensesRange,
   expensesByCategory,
+  expensesByCategoryRange,
+  filterByPaidBy,
   filterMonth,
+  filterRange,
+  hasUnassignedAuthor,
   monthlySummary,
   monthTotals,
+  rangeSummary,
+  rangeTotals,
   topWithOther,
   totalsByMember,
+  totalsByMemberRange,
   type AnalyticsCategory,
   type AnalyticsMember,
   type AnalyticsTx,
 } from '../src/lib/analytics';
+import { endOfWeekIso, startOfWeekIso } from '../src/lib/dates';
 
 const categories: AnalyticsCategory[] = [
   { id: 'c1', name: 'Продукты', color: '#22c55e', kind: 'expense' },
@@ -30,7 +39,8 @@ const tx = (
   amount_minor: number,
   category_id: string | null,
   paid_by: string | null = 'u1',
-): AnalyticsTx => ({ occurred_on, type, amount_minor, category_id, paid_by });
+  base_amount_minor: number = amount_minor,
+): AnalyticsTx => ({ occurred_on, type, amount_minor, base_amount_minor, category_id, paid_by });
 
 const txs: AnalyticsTx[] = [
   tx('2026-12-01', 'expense', 150000, 'c1', 'u1'),
@@ -140,5 +150,109 @@ describe('monthlySummary', () => {
     expect(s.expenseCategories).toHaveLength(4);
     expect(s.expenseByMember).toHaveLength(3);
     expect(s.dailyExpenses).toHaveLength(31);
+  });
+});
+
+describe('v1.1: агрегации по base_amount_minor', () => {
+  it('итоги, категории, участники и график считают base_amount_minor, а не amount_minor', () => {
+    const foreign: AnalyticsTx[] = [
+      // 100 USD по курсу 3,028 → 30280 BYN-копеек
+      tx('2026-12-01', 'expense', 10000, 'c1', 'u1', 30280),
+      // 500 RUB по курсу 0,034713 → 1736 (round(50000 * 0.034713) = 1736)
+      tx('2026-12-02', 'expense', 50000, 'c2', 'u2', 1736),
+      tx('2026-12-02', 'income', 10000, 'c4', 'u1', 30280),
+    ];
+    expect(rangeTotals(foreign, '2026-12-01', '2026-12-02')).toEqual({
+      expenses: 32016,
+      income: 30280,
+      balance: -1736,
+    });
+    expect(expensesByCategoryRange(foreign, categories, { start: '2026-12-01', end: '2026-12-02' })).toEqual([
+      expect.objectContaining({ name: 'Продукты', amountMinor: 30280 }),
+      expect.objectContaining({ name: 'Транспорт', amountMinor: 1736 }),
+    ]);
+    expect(
+      totalsByMemberRange(foreign, members, { start: '2026-12-01', end: '2026-12-02' }).map((r) => [
+        r.name,
+        r.amountMinor,
+      ]),
+    ).toEqual([
+      ['Анна', 30280],
+      ['Иван', 1736],
+    ]);
+    expect(dailyExpensesRange(foreign, '2026-12-01', '2026-12-02').map((d) => d.amountMinor)).toEqual([30280, 1736]);
+  });
+
+  it('rangeSummary за неделю Пн–Вс: 7 точек, границы диапазона включительны', () => {
+    // 30.12.2026 — среда; неделя 28.12.2026 (пн) – 03.01.2027 (вс)
+    const start = startOfWeekIso('2026-12-31');
+    const end = endOfWeekIso('2026-12-31');
+    expect(start).toBe('2026-12-28');
+    expect(end).toBe('2027-01-03');
+
+    const weekTxs: AnalyticsTx[] = [
+      tx('2026-12-27', 'expense', 999, 'c1', 'u1'), // воскресенье прошлой недели
+      tx('2026-12-28', 'expense', 1000, 'c1', 'u1'),
+      tx('2026-12-31', 'expense', 2000, 'c2', 'u2'),
+      tx('2027-01-03', 'expense', 3000, 'c2', null),
+      tx('2027-01-03', 'income', 5000, 'c4', 'u1'),
+      tx('2027-01-04', 'expense', 888, 'c1', 'u1'), // понедельник следующей недели
+    ];
+    expect(filterRange(weekTxs, start, end).map((t) => t.occurred_on)).toEqual([
+      '2026-12-28',
+      '2026-12-31',
+      '2027-01-03',
+      '2027-01-03',
+    ]);
+    const s = rangeSummary(weekTxs, categories, members, { start, end });
+    expect(s.dailyExpenses).toHaveLength(7);
+    expect(s.dailyExpenses.map((d) => d.date)).toEqual([
+      '2026-12-28',
+      '2026-12-29',
+      '2026-12-30',
+      '2026-12-31',
+      '2027-01-01',
+      '2027-01-02',
+      '2027-01-03',
+    ]);
+    expect(s.dailyExpenses.map((d) => d.amountMinor)).toEqual([1000, 0, 0, 2000, 0, 0, 3000]);
+    expect(s.totals).toEqual({ expenses: 6000, income: 5000, balance: -1000 });
+    expect(s.expenseByMember.map((r) => [r.name, r.amountMinor])).toEqual([
+      ['Не указано', 3000],
+      ['Иван', 2000],
+      ['Анна', 1000],
+    ]);
+  });
+
+  it('фильтр по участнику: конкретный userId и «none» (без автора/неизвестный)', () => {
+    const list: AnalyticsTx[] = [
+      tx('2026-12-01', 'expense', 100, 'c1', 'u1'),
+      tx('2026-12-02', 'expense', 200, 'c2', 'u2'),
+      tx('2026-12-03', 'expense', 300, 'c1', null),
+      tx('2026-12-04', 'expense', 400, 'c2', 'u3'), // не из участников семьи
+      tx('2026-12-05', 'income', 500, 'c4', 'u2'),
+    ];
+    const range = { start: '2026-12-01', end: '2026-12-31' };
+    expect(filterByPaidBy(list, 'all', members)).toHaveLength(5);
+    expect(filterByPaidBy(list, 'u1', members).map((t) => t.amount_minor)).toEqual([100]);
+    expect(filterByPaidBy(list, 'none', members).map((t) => t.amount_minor)).toEqual([300, 400]);
+    expect(hasUnassignedAuthor(list, members)).toBe(true);
+    expect(hasUnassignedAuthor([list[0], list[1]], members)).toBe(false);
+
+    const u1 = rangeSummary(list, categories, members, range, 'u1');
+    expect(u1.totals).toEqual({ expenses: 100, income: 0, balance: -100 });
+    expect(u1.expenseCategories.map((r) => [r.name, r.amountMinor])).toEqual([['Продукты', 100]]);
+    expect(u1.expenseByMember.map((r) => [r.name, r.amountMinor])).toEqual([['Анна', 100]]);
+    expect(u1.dailyExpenses.filter((d) => d.amountMinor > 0).map((d) => [d.date, d.amountMinor])).toEqual([
+      ['2026-12-01', 100],
+    ]);
+
+    const none = rangeSummary(list, categories, members, range, 'none');
+    expect(none.totals.expenses).toBe(700);
+    expect(none.expenseCategories.map((r) => [r.name, r.amountMinor])).toEqual([
+      ['Транспорт', 400],
+      ['Продукты', 300],
+    ]);
+    expect(none.expenseByMember.map((r) => [r.name, r.amountMinor])).toEqual([['Не указано', 700]]);
   });
 });

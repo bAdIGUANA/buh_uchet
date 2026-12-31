@@ -46,7 +46,7 @@ import {
 import { formatOperationsCount, formatRowsCount } from '../src/lib/format';
 
 function tx(partial: Partial<AnalyticsTx> & Pick<AnalyticsTx, 'type' | 'amount_minor' | 'occurred_on'>): AnalyticsTx {
-  return { category_id: null, paid_by: null, ...partial };
+  return { category_id: null, paid_by: null, base_amount_minor: partial.amount_minor, ...partial };
 }
 
 // ---------------------------------------------------------------------------
@@ -134,14 +134,20 @@ const qaLookup: ExportLookup = {
 };
 
 function baseTx(over: Partial<import('../src/lib/types').Transaction> = {}) {
+  const amount_minor = over.amount_minor ?? 100;
   return {
     id: 't',
     family_id: 'fam-1',
     account_id: 'a-card',
     category_id: 'c-food',
     type: 'expense' as const,
-    amount_minor: 100,
-    currency: 'RUB',
+    amount_minor,
+    currency: 'BYN' as const,
+    base_currency: 'BYN' as const,
+    base_amount_minor: amount_minor,
+    exchange_rate: 1,
+    rate_date: '2026-12-01',
+    rate_source: 'base' as const,
     occurred_on: '2026-12-01',
     description: '',
     paid_by: 'u-1',
@@ -197,7 +203,8 @@ describe('QA: round-trip экспорт → импорт на «злых» да�
       ['2026-12-01', 'expense', 25075, 'c-cafe'],
       ['2026-12-01', 'income', 7, null],
     ]);
-    expect(res.rows[0].description).toBe('=SUM(A1:A2)');
+    // формула при экспорте защищена апострофом (BUG-L4) и возвращается импортом как текст с апострофом
+    expect(res.rows[0].description).toBe("'=SUM(A1:A2)");
     expect(res.rows[1].description).toBe('Максимум; "кавычки"');
     // переносы строк в описании при импорте нормализуются в пробел (так задумано), хвостовые пробелы срезаются
     expect(res.rows[2].description).toBe('ООО "Ромашка"; перевод вторая строка');
@@ -210,14 +217,20 @@ describe('QA: round-trip экспорт → импорт на «злых» да�
     const csv = exportTransactionsCsv(txs, qaLookup);
     const { res } = importCsv(csv);
     const expectedKeys = [
-      'account_id', 'amount_minor', 'category_id', 'created_by', 'currency', 'description', 'external_id',
-      'family_id', 'needs_review', 'occurred_on', 'paid_by', 'raw_text', 'source', 'type',
+      'account_id', 'amount_minor', 'base_amount_minor', 'base_currency', 'category_id', 'created_by',
+      'currency', 'description', 'exchange_rate', 'external_id', 'family_id', 'needs_review',
+      'occurred_on', 'paid_by', 'rate_date', 'rate_source', 'raw_text', 'source', 'type',
     ];
     for (const ins of res.inserts) {
       expect(Object.keys(ins).sort()).toEqual(expectedKeys);
       expect(ins.family_id).toBe('fam-1');
       expect(ins.account_id).toBe('a-card');
-      expect(ins.currency).toBe('RUB');
+      expect(ins.currency).toBe('BYN');
+      expect(ins.base_currency).toBe('BYN');
+      expect(ins.base_amount_minor).toBe(ins.amount_minor);
+      expect(ins.exchange_rate).toBe(1);
+      expect(ins.rate_date).toBe(ins.occurred_on);
+      expect(ins.rate_source).toBe('base');
       expect(ins.source).toBe('csv_import');
       expect(Number.isSafeInteger(ins.amount_minor)).toBe(true);
       expect(ins.amount_minor).toBeGreaterThan(0);
@@ -233,13 +246,45 @@ describe('QA: round-trip экспорт → импорт на «злых» да�
     const second = importCsv(csv).res;
     expect(second.rows.map((r) => r.externalId)).toEqual(first.rows.map((r) => r.externalId));
     expect(second.inserts.map((r) => r.external_id)).toEqual(first.inserts.map((r) => r.external_id));
-    // импорт собственного экспорта без колонки ID: id — хэш, а не исходный external_id
-    for (const id of first.rows.map((r) => r.externalId)) expect(id).toMatch(/^csv:[0-9a-f]{16}$/);
+    // импорт собственного экспорта без колонки ID: id — хэш с областью счёта, а не исходный external_id
+    for (const id of first.rows.map((r) => r.externalId)) expect(id).toMatch(/^csv:a-card:[0-9a-f]{16}$/);
   });
 
-  it('CSV-инъекция: описание, начинающееся с «=», экспортируется как есть (риск Excel — см. QA_REPORT)', () => {
+  it('CSV-инъекция: описание, начинающееся с «= + - @», получает префикс-апостроф (BUG-L4)', () => {
     const csv = exportTransactionsCsv([baseTx({ description: '=HYPERLINK("http://evil")' })], qaLookup);
-    expect(csv).toContain('=HYPERLINK(');
+    expect(csv).toContain(`"'=HYPERLINK(""http://evil"")"`);
+    expect(csv).not.toContain(';"=HYPERLINK');
+  });
+
+  it('CSV-инъекция: guard применяется к описанию, категории, счёту и участнику; обычный текст не трогает', () => {
+    const lookup: ExportLookup = {
+      categories: [{ id: 'c-evil', name: '@SUM(1)' }],
+      accounts: [{ id: 'a-card', name: '+Счёт' }],
+      members: [{ user_id: 'u-1', display_name: '-Анна' }],
+    };
+    const csv = exportTransactionsCsv(
+      [
+        baseTx({ category_id: 'c-evil', description: '@cmd' }),
+        baseTx({ category_id: 'c-food', description: '  =пробелы в начале не формула' }),
+        baseTx({ category_id: 'c-food', description: 'обычное описание' }),
+      ],
+      lookup,
+    );
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines[1]).toBe("2026-12-01;Расход;-1,00;BYN;'@SUM(1);'+Счёт;'-Анна;'@cmd;manual");
+    // ведущие пробелы/цифры/кириллица — не формула
+    expect(lines[2]).toContain(';  =пробелы в начале не формула;manual');
+    expect(lines[3]).toContain(';обычное описание;manual');
+    // дата, сумма и валюта не экранируются апострофом
+    expect(lines[1].startsWith('2026-12-01;Расход;-1,00;BYN;')).toBe(true);
+  });
+
+  it('CSV-инъекция: опасные символы = + - @ в начале текста', () => {
+    for (const value of ['=1+1', '+1+1', '-1+1', '@SUM(A1)']) {
+      const csv = exportTransactionsCsv([baseTx({ description: value })], qaLookup);
+      const line = csv.slice(1).split('\r\n')[1];
+      expect(line).toContain(`;'${value};manual`);
+    }
   });
 
   it('колонка «Кто» и «Счёт» не мапятся импортом (становятся выбранными вручную)', () => {
@@ -358,11 +403,30 @@ describe('QA: detectDelimiter', () => {
     expect(detectDelimiter('\uFEFF\n\nДата,Сумма\n2026-12-01,100')).toBe(',');
   });
 
-  // Известное ограничение (BUG-L1 в docs/QA_REPORT.md): в беззаголовочном 2-колоночном TSV
-  // с десятичной запятой в каждой строке запятых и табуляций поровну, и приоритет «;» → «,»
-  // выбирает запятую. it.fails «позеленеет», если detectDelimiter исправят.
-  it.fails('BUG-L1: беззаголовочный 2-колоночный TSV с десятичной запятой должен определяться как табуляция', () => {
+  // BUG-L1 исправлен: при равенстве голосов приоритет у табуляции (затем «;», затем «,»).
+  it('BUG-L1: беззаголовочный 2-колоночный TSV с десятичной запятой определяется как табуляция', () => {
     expect(detectDelimiter('01.12.2026\t1 234,56\n02.12.2026\t500,00')).toBe('\t');
+    // 2 колонки через «;» с десятичной запятой по-прежнему «;»
+    expect(detectDelimiter('01.12.2026;1 234,56\n02.12.2026;500,00')).toBe(';');
+    expect(detectDelimiter('2026-12-01\t100\n2026-12-02\t200')).toBe('\t');
+  });
+
+  it('ручной выбор разделителя: parseCsv(text, delimiter) игнорирует автоопределение', () => {
+    // Автоопределение здесь дало бы «;» (файл без разделителей), но пользователь выбрал табуляцию
+    const text = '01.12.2026\t1 234,56\n02.12.2026\t500,00';
+    expect(parseCsv(text).rows[0]).toEqual(['01.12.2026', '1 234,56']);
+    // Явная запятая режет строку иначе, чем табуляция
+    const bySemicolon = parseCsv('a;b;c\n1;2;3', ';');
+    expect(bySemicolon.delimiter).toBe(';');
+    expect(bySemicolon.rows).toEqual([['a', 'b', 'c'], ['1', '2', '3']]);
+    const forcedComma = parseCsv('a;b;c\n1;2;3', ',');
+    expect(forcedComma.delimiter).toBe(',');
+    expect(forcedComma.rows).toEqual([['a;b;c'], ['1;2;3']]);
+    const forcedTab = parseCsv('a,b\tc,d\n1,2\t3,4', '\t');
+    expect(forcedTab.rows).toEqual([['a,b', 'c,d'], ['1,2', '3,4']]);
+    // Разбор «как есть» с выбранным разделителем сохраняет десятичные запятые в колонках
+    const tsv = parseCsv('01.12.2026\t1 234,56\n02.12.2026\t500,00', '\t');
+    expect(tsv.rows).toEqual([['01.12.2026', '1 234,56'], ['02.12.2026', '500,00']]);
   });
 
   it('пустой ввод и файл без разделителей → «;» по умолчанию', () => {
@@ -564,8 +628,8 @@ describe('QA: statementImport — нумерация строк и маппин�
       accountId: null,
       userId: 'u',
     });
-    expect(res.rows[0].externalId).toBe('OP-1');
-    expect(res.rows[1].externalId).toMatch(/^csv:[0-9a-f]{16}$/);
+    expect(res.rows[0].externalId).toBe('csv:none:id:OP-1');
+    expect(res.rows[1].externalId).toMatch(/^csv:none:[0-9a-f]{16}$/);
     expect(res.rows[1].externalId).toBe(buildExternalId('2026-12-01', -20000, 'Магазин'));
   });
 
@@ -647,7 +711,7 @@ describe('QA: statementImport — нумерация строк и маппин�
     expect(a).not.toBe(buildExternalId('2026-12-01', -25000, 'Кофе'));
   });
 
-  it('валюта и признак «все расходы» пробрасываются в inserts', () => {
+  it('импорт всегда BYN: базовая валюта, курс 1, source base; правило «все расходы» работает', () => {
     const res = buildImportRows([['2026-12-01', '250,00', 'Кофе']], {
       mapping: { ...emptyMapping(), date: 0, amount: 1, description: 2 },
       typeRule: 'all-expenses',
@@ -655,10 +719,42 @@ describe('QA: statementImport — нумерация строк и маппин�
       familyId: 'f',
       accountId: 'acc',
       userId: 'u',
-      currency: 'RUB',
     });
-    expect(res.inserts[0]).toMatchObject({ type: 'expense', amount_minor: 25000, currency: 'RUB', account_id: 'acc' });
+    expect(res.inserts[0]).toMatchObject({
+      type: 'expense',
+      amount_minor: 25000,
+      currency: 'BYN',
+      base_currency: 'BYN',
+      base_amount_minor: 25000,
+      exchange_rate: 1,
+      rate_date: '2026-12-01',
+      rate_source: 'base',
+      account_id: 'acc',
+    });
     expect(res.rows[0].needsReview).toBe(true);
+  });
+
+  it('external_id привязан к счёту: другой счёт — другие ID, тот же счёт — дедупликация', () => {
+    const rows = [['2026-12-01', '-100', 'Магазин', 'ID-1'], ['2026-12-02', '-200', 'Аптека']];
+    const opts = {
+      mapping: { ...emptyMapping(), date: 0, amount: 1, description: 2, externalId: 3 },
+      typeRule: 'sign' as const,
+      categories,
+      familyId: 'f',
+      userId: 'u',
+    };
+    const a = buildImportRows(rows, { ...opts, accountId: 'acc-1' });
+    const b = buildImportRows(rows, { ...opts, accountId: 'acc-2' });
+    expect(a.rows[0].externalId).toBe('csv:acc-1:id:ID-1');
+    expect(b.rows[0].externalId).toBe('csv:acc-2:id:ID-1');
+    expect(a.rows[1].externalId).toMatch(/^csv:acc-1:[0-9a-f]{16}$/);
+    expect(b.rows[1].externalId).toMatch(/^csv:acc-2:[0-9a-f]{16}$/);
+    expect(a.rows[1].externalId).not.toBe(b.rows[1].externalId);
+    const aAgain = buildImportRows(rows, { ...opts, accountId: 'acc-1' });
+    expect(aAgain.rows.map((r) => r.externalId)).toEqual(a.rows.map((r) => r.externalId));
+    // buildExternalId: accountId входит в ID
+    expect(buildExternalId('2026-12-02', -20000, 'Аптека', undefined, 'acc-1')).toBe(a.rows[1].externalId);
+    expect(buildExternalId('2026-12-02', -20000, 'Аптека', undefined, 'acc-2')).not.toBe(a.rows[1].externalId);
   });
 });
 

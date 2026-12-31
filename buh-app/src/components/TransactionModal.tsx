@@ -1,10 +1,31 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { createTransaction, updateTransaction } from '../lib/api';
-import { isValidIsoDate, localToday } from '../lib/dates';
+import { isValidIsoDate, localToday, formatDateRu } from '../lib/dates';
 import { friendlyError } from '../lib/errors';
+import { currencySymbol, formatMoney } from '../lib/format';
 import { minorToInput, parseAmountToMinor } from '../lib/money';
-import type { FamilyContext, Transaction, TxType } from '../lib/types';
+import { convertToBaseMinor, rateFor, type RatesResponse } from '../lib/rates';
+import {
+  CURRENCIES,
+  type Currency,
+  type FamilyContext,
+  type RateSource,
+  type Transaction,
+  type TxType,
+} from '../lib/types';
 import { ErrorBanner, Modal } from './ui';
+
+const rateFormatter = new Intl.NumberFormat('ru-RU', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 6,
+});
+
+/** «100 RUB = 3,4713 Br на 31.12.2026 (myfin.by)» */
+function formatRateLine(currency: Currency, perUnitRate: number, date: string, source: RateSource): string {
+  const unit = currency === 'RUB' && source === 'myfin.by' ? 100 : 1;
+  const sourceLabel = source === 'manual' ? 'ручной курс' : source === 'base' ? 'базовая валюта' : 'myfin.by';
+  return `${unit} ${currency} = ${rateFormatter.format(perUnitRate * unit)} Br на ${formatDateRu(date)} (${sourceLabel})`;
+}
 
 function findDefaultAccount(data: FamilyContext): string {
   const active = data.accounts.filter((a) => !a.archived);
@@ -22,6 +43,12 @@ export function TransactionModal({
   userId,
   transaction,
   initialType,
+  rates,
+  ratesLoading,
+  ratesError,
+  ratesFromCache,
+  ratesSavedAt,
+  onRefreshRates,
   onClose,
   onSaved,
   notify,
@@ -30,12 +57,19 @@ export function TransactionModal({
   userId: string;
   transaction?: Transaction;
   initialType?: TxType;
+  rates: RatesResponse | null;
+  ratesLoading: boolean;
+  ratesError: string | null;
+  ratesFromCache: boolean;
+  ratesSavedAt: string | null;
+  onRefreshRates: () => void;
   onClose: () => void;
   onSaved: () => Promise<void> | void;
   notify: (text: string, kind?: 'ok' | 'error') => void;
 }) {
   const isEdit = Boolean(transaction);
   const [type, setType] = useState<TxType>(transaction?.type ?? initialType ?? 'expense');
+  const [currency, setCurrency] = useState<Currency>(transaction?.currency ?? 'BYN');
   const [amount, setAmount] = useState(transaction ? minorToInput(transaction.amount_minor) : '');
   const [date, setDate] = useState(transaction?.occurred_on ?? localToday());
   const [categoryId, setCategoryId] = useState(() => {
@@ -72,6 +106,23 @@ export function TransactionModal({
 
   const paidByOptions = data.members.map((m) => ({ id: m.user_id, name: m.display_name }));
 
+  const parsedAmount = useMemo(() => parseAmountToMinor(amount.trim()), [amount]);
+  const isForeign = currency !== 'BYN';
+  const quote = rateFor(currency, rates);
+  // Иностранная операция без изменений суммы и валюты сохраняет ранее записанный курс.
+  const keepStoredRate = Boolean(
+    isEdit &&
+      transaction &&
+      transaction.currency !== 'BYN' &&
+      currency === transaction.currency &&
+      parsedAmount === transaction.amount_minor,
+  );
+  const rateUnavailable = isForeign && !keepStoredRate && !quote;
+  const ratesStale = Boolean(rates && (rates.stale || ratesFromCache));
+  const savedDateLabel = ratesSavedAt && !Number.isNaN(Date.parse(ratesSavedAt))
+    ? formatDateRu(ratesSavedAt.slice(0, 10))
+    : null;
+
   function changeType(next: TxType) {
     if (next === type) return;
     setType(next);
@@ -81,6 +132,57 @@ export function TransactionModal({
       const cat = data.categories.find((c) => c.id === prev);
       return cat && cat.kind === next ? prev : '';
     });
+  }
+
+  interface BaseFields {
+    currency: Currency;
+    base_currency: 'BYN';
+    base_amount_minor: number;
+    exchange_rate: number;
+    rate_date: string;
+    rate_source: RateSource;
+  }
+
+  /** Курс и базовая сумма для сохранения; null — если курса нет (сохранение блокируется). */
+  function resolveBaseFields(amountMinor: number): BaseFields | null {
+    if (!isForeign) {
+      return {
+        currency: 'BYN',
+        base_currency: 'BYN',
+        base_amount_minor: amountMinor,
+        exchange_rate: 1,
+        rate_date: date,
+        rate_source: 'base',
+      };
+    }
+    if (keepStoredRate && transaction) {
+      return {
+        currency,
+        base_currency: 'BYN',
+        base_amount_minor: transaction.base_amount_minor,
+        exchange_rate: transaction.exchange_rate,
+        rate_date: transaction.rate_date,
+        rate_source: transaction.rate_source,
+      };
+    }
+    if (!quote || !rates) return null;
+    const baseMinor = convertToBaseMinor(amountMinor, quote.buy);
+    if (baseMinor <= 0) return null;
+    return {
+      currency,
+      base_currency: 'BYN',
+      base_amount_minor: baseMinor,
+      exchange_rate: quote.buy,
+      rate_date: rates.date,
+      rate_source: 'myfin.by',
+    };
+  }
+
+  function basePreview(): string | null {
+    if (!isForeign) return null;
+    if (keepStoredRate && transaction) return formatMoney(transaction.base_amount_minor, 'BYN');
+    if (!quote || parsedAmount === null || parsedAmount <= 0) return null;
+    return formatMoney(convertToBaseMinor(parsedAmount, quote.buy), 'BYN');
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -111,6 +213,16 @@ export function TransactionModal({
       return;
     }
 
+    const baseFields = resolveBaseFields(amountMinor);
+    if (!baseFields) {
+      setError(
+        isForeign && !keepStoredRate && quote && rates
+          ? 'Сумма слишком мала для пересчёта в BYN — увеличьте сумму'
+          : `Курс для ${currency} недоступен. Обновите курсы или выберите BYN — без курса операцию сохранить нельзя.`,
+      );
+      return;
+    }
+
     const category = categoryId ? data.categories.find((c) => c.id === categoryId) : undefined;
     const validCategoryId = category && category.kind === type ? category.id : null;
     const validAccount = accountId ? data.accounts.find((a) => a.id === accountId) : undefined;
@@ -126,6 +238,12 @@ export function TransactionModal({
           category_id: validCategoryId,
           type,
           amount_minor: amountMinor,
+          currency: baseFields.currency,
+          base_currency: baseFields.base_currency,
+          base_amount_minor: baseFields.base_amount_minor,
+          exchange_rate: baseFields.exchange_rate,
+          rate_date: baseFields.rate_date,
+          rate_source: baseFields.rate_source,
           occurred_on: date,
           description: description.trim(),
           paid_by: validPaidBy,
@@ -139,6 +257,12 @@ export function TransactionModal({
           category_id: validCategoryId,
           type,
           amount_minor: amountMinor,
+          currency: baseFields.currency,
+          base_currency: baseFields.base_currency,
+          base_amount_minor: baseFields.base_amount_minor,
+          exchange_rate: baseFields.exchange_rate,
+          rate_date: baseFields.rate_date,
+          rate_source: baseFields.rate_source,
           occurred_on: date,
           description: description.trim(),
           paid_by: validPaidBy,
@@ -165,7 +289,7 @@ export function TransactionModal({
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
             Отмена
           </button>
-          <button type="submit" form="tx-form" className="btn btn--primary" disabled={busy}>
+          <button type="submit" form="tx-form" className="btn btn--primary" disabled={busy || rateUnavailable}>
             {busy ? 'Сохранение…' : isEdit ? 'Сохранить' : 'Добавить'}
           </button>
         </>
@@ -195,29 +319,98 @@ export function TransactionModal({
           </button>
         </div>
 
-        <div className="field">
-          <label className="field__label" htmlFor="tx-amount">
-            Сумма
-          </label>
-          <div className="amount-wrap">
-            <input
-              id="tx-amount"
-              className="input input--amount"
-              type="text"
-              inputMode="decimal"
-              autoComplete="off"
-              placeholder="0,00"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              disabled={busy}
-              autoFocus={!isEdit}
-            />
-            <span className="amount-wrap__suffix" aria-hidden="true">
-              ₽
-            </span>
+        <div className="form-row form-row--amount">
+          <div className="field">
+            <label className="field__label" htmlFor="tx-amount">
+              Сумма
+            </label>
+            <div className="amount-wrap">
+              <input
+                id="tx-amount"
+                className="input input--amount"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0,00"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                disabled={busy}
+                autoFocus={!isEdit}
+              />
+              <span className="amount-wrap__suffix" aria-hidden="true">
+                {currencySymbol(currency)}
+              </span>
+            </div>
+            <div className="field__hint">Например: 1234,56 или 1 234.56</div>
           </div>
-          <div className="field__hint">Например: 1234,56 или 1 234.56</div>
+          <div className="field">
+            <label className="field__label" htmlFor="tx-currency">
+              Валюта
+            </label>
+            <select
+              id="tx-currency"
+              className="input select"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as Currency)}
+              disabled={busy}
+            >
+              {CURRENCIES.map((c) => (
+                <option key={c} value={c}>
+                  {c} ({currencySymbol(c)})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
+
+        {isForeign && (
+          <div
+            className={`hint-box rate-preview${rateUnavailable ? ' rate-preview--warn' : ''}`}
+            role="status"
+            aria-live="polite"
+          >
+            {keepStoredRate && transaction ? (
+              <>
+                <div>
+                  Сохранённый курс: {formatRateLine(currency, transaction.exchange_rate, transaction.rate_date, transaction.rate_source)}
+                </div>
+                <div>
+                  ≈ {formatMoney(transaction.base_amount_minor, 'BYN')} — сумма и валюта не менялись, курс сохранится
+                  прежним.
+                </div>
+              </>
+            ) : quote && rates ? (
+              <>
+                <div>
+                  ≈ <strong>{basePreview() ?? '—'}</strong> по курсу myfin.by (сдать):{' '}
+                  {formatRateLine(currency, quote.buy, rates.date, 'myfin.by')}
+                </div>
+                {ratesStale && (
+                  <div className="rate-preview__warn">
+                    Курс сохранённый{savedDateLabel ? ` (сохранён ${savedDateLabel})` : ''} и может быть устаревшим —
+                    обновите курс перед сохранением.
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="rate-preview__warn">
+                Курс для {currency} недоступен — операцию в этой валюте сохранить нельзя. Обновите курс или выберите
+                BYN.
+                {ratesError && <span> Причина: {ratesError}</span>}
+              </div>
+            )}
+            {(rateUnavailable || ratesStale || !rates) && (
+              <button
+                type="button"
+                className="link-btn rate-preview__refresh"
+                onClick={onRefreshRates}
+                disabled={busy || ratesLoading}
+              >
+                {ratesLoading ? 'Обновляем курс…' : 'Обновить курс'}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="form-row">
           <div className="field">

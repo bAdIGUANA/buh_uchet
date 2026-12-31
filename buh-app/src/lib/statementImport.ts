@@ -59,7 +59,6 @@ export interface BuildImportOptions {
   familyId: string;
   accountId: string | null;
   userId: string;
-  currency?: string;
   /** Номер первой строки dataRows в файле (1-based) для сообщений об ошибках. */
   startRowNumber?: number;
 }
@@ -251,9 +250,16 @@ export function stableHash(input: string): string {
   return hash.toString(16).padStart(16, '0');
 }
 
+/** Область счёта в external_id: id счёта или 'none' (без счёта). */
+function accountScope(accountId: string | null | undefined): string {
+  return accountId ? accountId : 'none';
+}
+
 /**
  * external_id для строки без ID: стабильный хэш нормализованных
- * `date|amount_minor|description` (+ `|balance`, если колонка баланса выбрана и заполнена).
+ * `date|amount_minor|description` (+ `|balance`, если колонка баланса выбрана и заполнена),
+ * привязанный к счёту: `csv:<accountId|none>:<hash>`.
+ * Один и тот же файл в том же счёте даёт те же ID (дедупликация), а в другом счёте — другие (BUG-M2).
  * amount_minor — знаковая сумма, как в файле.
  */
 export function buildExternalId(
@@ -261,6 +267,7 @@ export function buildExternalId(
   signedAmountMinor: number,
   description: string,
   balanceCell?: string,
+  accountId?: string | null,
 ): string {
   const parts = [date, String(signedAmountMinor), description.trim().replace(/\s+/g, ' ')];
   const bal = (balanceCell ?? '').trim();
@@ -268,7 +275,12 @@ export function buildExternalId(
     const parsedBalance = parseAmountToMinor(bal);
     parts.push(parsedBalance !== null ? String(parsedBalance) : bal.replace(/\s+/g, ' '));
   }
-  return `csv:${stableHash(parts.join('|'))}`;
+  return `csv:${accountScope(accountId)}:${stableHash(parts.join('|'))}`;
+}
+
+/** external_id из колонки ID операции, привязанный к счёту: `csv:<accountId|none>:id:<rawId>`. */
+export function buildRawExternalId(rawId: string, accountId: string | null | undefined): string {
+  return `csv:${accountScope(accountId)}:id:${rawId.trim()}`;
 }
 
 function cell(row: string[], idx: number | null): string {
@@ -279,7 +291,6 @@ function cell(row: string[], idx: number | null): string {
 /** Строка -> набор полей операции; ошибки возвращаются текстом. */
 export function buildImportRows(dataRows: string[][], options: BuildImportOptions): BuildImportResult {
   const { mapping, typeRule, categories, familyId, accountId, userId } = options;
-  const currency = options.currency ?? 'RUB';
   const mappingError = validateMapping(mapping);
   if (mappingError) throw new Error(mappingError);
 
@@ -362,8 +373,9 @@ export function buildImportRows(dataRows: string[][], options: BuildImportOption
     }
 
     const rawId = cell(row, mapping.externalId).trim();
-    const externalId =
-      rawId || buildExternalId(date, signedAmountMinor, description, cell(row, mapping.balance));
+    const externalId = rawId
+      ? buildRawExternalId(rawId, accountId)
+      : buildExternalId(date, signedAmountMinor, description, cell(row, mapping.balance), accountId);
 
     const preview: ImportPreviewRow = {
       rowNumber,
@@ -383,7 +395,12 @@ export function buildImportRows(dataRows: string[][], options: BuildImportOption
       category_id: categoryId,
       type,
       amount_minor: amountMinor,
-      currency,
+      currency: 'BYN',
+      base_currency: 'BYN',
+      base_amount_minor: amountMinor,
+      exchange_rate: 1,
+      rate_date: date,
+      rate_source: 'base',
       occurred_on: date,
       description,
       paid_by: userId,

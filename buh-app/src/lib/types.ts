@@ -2,11 +2,16 @@ export type TxType = 'expense' | 'income';
 export type AccountKind = 'cash' | 'card' | 'bank' | 'other';
 export type TxSource = 'manual' | 'csv_import' | 'notification';
 export type MemberRole = 'owner' | 'member';
+export type Currency = 'BYN' | 'USD' | 'EUR' | 'RUB';
+export type RateSource = 'base' | 'myfin.by' | 'manual';
+
+export const CURRENCIES: Currency[] = ['BYN', 'USD', 'EUR', 'RUB'];
+export const BASE_CURRENCY: 'BYN' = 'BYN';
 
 export interface Family {
   id: string;
   name: string;
-  currency: string;
+  currency: Currency;
   invite_code: string;
   created_by: string;
   created_at: string;
@@ -45,7 +50,12 @@ export interface Transaction {
   category_id: string | null;
   type: TxType;
   amount_minor: number;
-  currency: string;
+  currency: Currency;
+  base_currency: 'BYN';
+  base_amount_minor: number;
+  exchange_rate: number;
+  rate_date: string;
+  rate_source: RateSource;
   occurred_on: string;
   description: string;
   paid_by: string | null;
@@ -66,6 +76,12 @@ export type TransactionUpdate = Partial<
     | 'category_id'
     | 'type'
     | 'amount_minor'
+    | 'currency'
+    | 'base_currency'
+    | 'base_amount_minor'
+    | 'exchange_rate'
+    | 'rate_date'
+    | 'rate_source'
     | 'occurred_on'
     | 'description'
     | 'paid_by'
@@ -80,8 +96,10 @@ export interface FamilyContext {
   members: FamilyMember[];
   accounts: Account[];
   categories: Category[];
-  /** Последние операции семьи (не более 1000, от новых к старым). */
+  /** Все операции семьи (от новых к старым); при превышении лимита загрузки — transactionsTruncated. */
   transactions: Transaction[];
+  /** true, если сработал предохранитель пагинации и загружены не все операции. */
+  transactionsTruncated?: boolean;
 }
 
 export const ACCOUNT_KIND_LABELS: Record<AccountKind, string> = {

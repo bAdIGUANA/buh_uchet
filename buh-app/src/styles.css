@@ -1246,7 +1246,8 @@ select.input {
   left: 50%;
   bottom: calc(84px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
-  z-index: 300;
+  /* Ниже модалок (modal-overlay z-index: 100): тост не перекрывает поля формы (BUG-L5). */
+  z-index: 90;
   max-width: min(92vw, 480px);
   padding: 10px 16px;
   border-radius: 12px;
@@ -1977,4 +1978,161 @@ select.input {
 .import-result > .muted {
   width: 100%;
   text-align: left;
+}
+
+/* ============ v1.1: валюта, курсы, недельный отчёт ============ */
+
+/* Сумма + валюта в одной строке формы */
+.form-row--amount {
+  grid-template-columns: minmax(0, 1fr) 118px;
+  align-items: start;
+}
+
+@media (min-width: 560px) {
+  .form-row--amount {
+    grid-template-columns: minmax(0, 1fr) 140px;
+  }
+}
+
+/* Предпросмотр пересчёта иностранной операции */
+.rate-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rate-preview__warn {
+  color: var(--expense);
+  font-weight: 600;
+}
+
+.rate-preview--warn {
+  border-color: var(--expense);
+}
+
+.rate-preview__refresh {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+/* Компактный блок курсов */
+.rates-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.rates-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
+.rates-item__pair {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.rates-item__value {
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rates-card__note {
+  margin: 0 0 6px;
+}
+
+.rates-card__warn {
+  margin-top: 6px;
+}
+
+/* Итоги недели на обзоре */
+.week-summary {
+  display: flex;
+  flex-direction: column;
+}
+
+.week-summary__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.week-summary__cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
+.week-summary__label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.week-summary__value {
+  font-size: clamp(14px, 3.6vw, 18px);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Сумма в исходной валюте + приблизительный BYN */
+.tx-base-amount {
+  display: block;
+  margin-top: 1px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Управление отчётом: период, навигация, субъект */
+.reports-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reports-controls__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reports-controls__subject {
+  max-width: 320px;
+}
+
+@media (min-width: 820px) {
+  .grid-2--single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.import-delimiter {
+  max-width: 360px;
+  margin-bottom: 10px;
+}
+
+.truncated-note {
+  margin: 0;
 }

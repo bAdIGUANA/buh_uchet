@@ -1,4 +1,4 @@
-import { serializeCsv } from './csv';
+import { sanitizeCsvText, serializeCsv } from './csv';
 import { formatMinorForCsv } from './money';
 import type { Transaction } from './types';
 
@@ -23,12 +23,14 @@ export interface ExportLookup {
 
 export type ExportableTransaction = Pick<
   Transaction,
-  'occurred_on' | 'type' | 'amount_minor' | 'currency' | 'category_id' | 'account_id' | 'paid_by' | 'description' | 'source'
+  'occurred_on' | 'type' | 'base_amount_minor' | 'category_id' | 'account_id' | 'paid_by' | 'description' | 'source'
 >;
 
 /**
- * Строки для экспорта. Расход — отрицательная сумма, доход — положительная,
- * чтобы файл корректно импортировался обратно по правилу «по знаку».
+ * Строки для экспорта. Сумма — всегда в базовой BYN (base_amount_minor), поэтому экспорт
+ * согласован с импортом (импорт читает только BYN). Расход — отрицательная сумма,
+ * доход — положительная, чтобы файл корректно импортировался обратно по правилу «по знаку».
+ * Текстовые поля защищены от формул Excel (префикс-апостроф для = + - @).
  */
 export function buildExportRows(transactions: ExportableTransaction[], lookup: ExportLookup): string[][] {
   const categories = new Map(lookup.categories.map((c) => [c.id, c.name]));
@@ -37,16 +39,16 @@ export function buildExportRows(transactions: ExportableTransaction[], lookup: E
 
   const rows: string[][] = [[...EXPORT_COLUMNS]];
   for (const tx of transactions) {
-    const signed = tx.type === 'expense' ? -Math.abs(tx.amount_minor) : Math.abs(tx.amount_minor);
+    const signed = tx.type === 'expense' ? -Math.abs(tx.base_amount_minor) : Math.abs(tx.base_amount_minor);
     rows.push([
       tx.occurred_on,
       tx.type === 'expense' ? 'Расход' : 'Доход',
       formatMinorForCsv(signed),
-      tx.currency || 'RUB',
-      (tx.category_id && categories.get(tx.category_id)) || '',
-      (tx.account_id && accounts.get(tx.account_id)) || '',
-      (tx.paid_by && members.get(tx.paid_by)) || '',
-      tx.description ?? '',
+      'BYN',
+      sanitizeCsvText((tx.category_id && categories.get(tx.category_id)) || ''),
+      sanitizeCsvText((tx.account_id && accounts.get(tx.account_id)) || ''),
+      sanitizeCsvText((tx.paid_by && members.get(tx.paid_by)) || ''),
+      sanitizeCsvText(tx.description ?? ''),
       tx.source,
     ]);
   }

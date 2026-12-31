@@ -43,7 +43,9 @@ export const supabase: SupabaseClient | null = supabaseConfigError
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: false,
+        // true: ссылка подтверждения email (#access_token=...) автоматически создаёт сессию,
+        // App получает её через onAuthStateChange (BUG-M3).
+        detectSessionInUrl: true,
       },
     });
 

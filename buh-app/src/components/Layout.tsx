@@ -35,7 +35,7 @@ export function Layout({
         <div className="topbar__inner">
           <div className="topbar__brand">
             <span className="brand-mark brand-mark--sm" aria-hidden="true">
-              ₽
+              Br
             </span>
             <span className="topbar__name">Семейный бюджет</span>
             <span className="topbar__family" title={familyName}>

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { importTransactions } from '../lib/api';
-import { decodeCsvBytes, parseCsv } from '../lib/csv';
+import { decodeCsvBytes, parseCsv, type Delimiter } from '../lib/csv';
 import { friendlyError } from '../lib/errors';
 import { formatMoney, formatRowsCount } from '../lib/format';
 import {
@@ -29,6 +29,8 @@ const MAPPING_FIELDS: { key: keyof ImportMapping; label: string; required?: bool
   { key: 'type', label: 'Тип (Расход/Доход)' },
 ];
 
+type DelimiterChoice = 'auto' | Delimiter;
+
 interface LoadedTable {
   fileName: string;
   headers: string[];
@@ -36,7 +38,13 @@ interface LoadedTable {
   startRowNumber: number;
   columnCount: number;
   hasHeader: boolean;
-  delimiter: string;
+  delimiter: Delimiter;
+  /** Декодированный текст файла — для повторного разбора при ручной смене разделителя. */
+  text: string;
+}
+
+function delimiterLabel(delimiter: Delimiter): string {
+  return delimiter === '\t' ? 'табуляция' : `«${delimiter}»`;
 }
 
 interface ImportResult {
@@ -70,6 +78,7 @@ export function ImportWizard({
   notify: (text: string, kind?: 'ok' | 'error') => void;
 }) {
   const [table, setTable] = useState<LoadedTable | null>(null);
+  const [delimiterChoice, setDelimiterChoice] = useState<DelimiterChoice>('auto');
   const [mapping, setMapping] = useState<ImportMapping>(emptyMapping());
   const [typeRule, setTypeRule] = useState<ImportTypeRule>('sign');
   const [accountId, setAccountId] = useState(() => defaultAccountId(data));
@@ -85,9 +94,15 @@ export function ImportWizard({
   const incomeCategories = useMemo(() => data.categories.filter((c) => c.kind === 'income'), [data.categories]);
 
   const mappingError = table ? validateMapping(mapping) : 'Файл не выбран';
+  const accountMissing = !accountId || !activeAccounts.some((a) => a.id === accountId);
+  const accountError = accountMissing
+    ? activeAccounts.length === 0
+      ? 'Нет активных счетов — добавьте счёт в настройках, чтобы импортировать выписку.'
+      : 'Выберите счёт для импорта.'
+    : null;
 
   const build = useMemo(() => {
-    if (!table || mappingError) return null;
+    if (!table || mappingError || accountMissing) return null;
     try {
       return buildImportRows(table.dataRows, {
         mapping,
@@ -95,14 +110,25 @@ export function ImportWizard({
         categories: data.categories,
         defaultCategoryId: defaultCategoryId || null,
         familyId: data.family.id,
-        accountId: accountId || null,
+        accountId,
         userId,
         startRowNumber: table.startRowNumber,
       });
     } catch {
       return null;
     }
-  }, [table, mappingError, mapping, typeRule, data.categories, data.family.id, defaultCategoryId, accountId, userId]);
+  }, [
+    table,
+    mappingError,
+    accountMissing,
+    mapping,
+    typeRule,
+    data.categories,
+    data.family.id,
+    defaultCategoryId,
+    accountId,
+    userId,
+  ]);
 
   const previewRows = build ? build.rows.slice(0, PREVIEW_ROWS) : [];
   const shownErrors = build ? build.errors.slice(0, MAX_SHOWN_ERRORS) : [];
@@ -110,11 +136,40 @@ export function ImportWizard({
 
   function resetAll() {
     setTable(null);
+    setDelimiterChoice('auto');
     setMapping(emptyMapping());
     setFileError(null);
     setImportError(null);
     setResult(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
+  function applyParsedText(text: string, fileName: string, choice: DelimiterChoice) {
+    try {
+      const parsed = parseCsv(text, choice === 'auto' ? undefined : choice);
+      const st = splitStatement(parsed.rows);
+      if (st.dataRows.length === 0 || st.columnCount === 0) {
+        setFileError('В файле не найдено строк с данными');
+        setTable(null);
+        return;
+      }
+      setFileError(null);
+      setImportError(null);
+      setTable({
+        fileName,
+        headers: st.headers,
+        dataRows: st.dataRows,
+        startRowNumber: st.startRowNumber,
+        columnCount: st.columnCount,
+        hasHeader: st.hasHeader,
+        delimiter: parsed.delimiter,
+        text,
+      });
+      setMapping(st.hasHeader ? autoDetectMapping(st.headers) : emptyMapping());
+    } catch {
+      setFileError('Не удалось прочитать файл. Убедитесь, что это CSV-файл (текст, разделённый «;», «,» или табуляцией).');
+      setTable(null);
+    }
   }
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
@@ -136,27 +191,17 @@ export function ImportWizard({
         setTable(null);
         return;
       }
-      const parsed = parseCsv(text);
-      const st = splitStatement(parsed.rows);
-      if (st.dataRows.length === 0 || st.columnCount === 0) {
-        setFileError('В файле не найдено строк с данными');
-        setTable(null);
-        return;
-      }
-      setTable({
-        fileName: file.name,
-        headers: st.headers,
-        dataRows: st.dataRows,
-        startRowNumber: st.startRowNumber,
-        columnCount: st.columnCount,
-        hasHeader: st.hasHeader,
-        delimiter: parsed.delimiter,
-      });
-      setMapping(st.hasHeader ? autoDetectMapping(st.headers) : emptyMapping());
+      setDelimiterChoice('auto');
+      applyParsedText(text, file.name, 'auto');
     } catch {
       setFileError('Не удалось прочитать файл. Убедитесь, что это CSV-файл (текст, разделённый «;», «,» или табуляцией).');
       setTable(null);
     }
+  }
+
+  function changeDelimiter(next: DelimiterChoice) {
+    setDelimiterChoice(next);
+    if (table) applyParsedText(table.text, table.fileName, next);
   }
 
   function setMappingField(key: keyof ImportMapping, rawValue: string) {
@@ -179,13 +224,18 @@ export function ImportWizard({
   }
 
   async function handleImport() {
-    if (!build || build.inserts.length === 0 || importing) return;
+    if (!build || build.inserts.length === 0 || importing || accountMissing) return;
     setImporting(true);
     setImportError(null);
     try {
       const res = await importTransactions(build.inserts);
       const skipped = res.total - res.inserted;
-      const review = build.rows.filter((r) => r.needsReview).length;
+      // Считаем только реально вставленные строки, требующие проверки (пропущенные дубли не в счёт).
+      const insertedIds = new Set(res.insertedExternalIds);
+      const review =
+        res.inserted > 0
+          ? build.rows.filter((r) => r.needsReview && insertedIds.has(r.externalId)).length
+          : 0;
       await onImported();
       setResult({ inserted: res.inserted, skipped, errors: build.errors.length, review });
       notify(`Импорт завершён: добавлено ${res.inserted}, пропущено ${skipped}`);
@@ -254,11 +304,9 @@ export function ImportWizard({
               <div className="stat__hint">строки не импортированы</div>
             </div>
           </div>
-          {result.review > 0 && (
+          {result.inserted > 0 && result.review > 0 && (
             <p className="hint-box">
-              {result.inserted > 0
-                ? `Из добавленных операций ${result.review} ${result.review === 1 ? 'требует' : 'требуют'} проверки: не найдена категория или не указан тип. Они помечены значком «Проверить» в списке операций.`
-                : 'Часть строк требует проверки: не найдена категория. Они появятся в списке со значком «Проверить».'}
+              {`Из добавленных операций ${result.review} ${result.review === 1 ? 'требует' : 'требуют'} проверки: не найдена категория или не указан тип. Они помечены значком «Проверить» в списке операций.`}
             </p>
           )}
           <p className="muted small">
@@ -297,15 +345,37 @@ export function ImportWizard({
               </p>
             )}
             {table && (
-              <div className="import-file-info">
-                <span>
-                  <strong>{table.fileName}</strong> · {formatRowsCount(table.dataRows.length)}
-                </span>
-                <span className="muted">
-                  Разделитель: {table.delimiter === '\t' ? 'табуляция' : `«${table.delimiter}»`} ·{' '}
-                  {table.hasHeader ? 'заголовок распознан' : 'заголовок не распознан — первая строка считается данными'}
-                </span>
-              </div>
+              <>
+                <div className="field field--compact import-delimiter">
+                  <label className="field__label" htmlFor="imp-delimiter">
+                    Разделитель колонок
+                  </label>
+                  <select
+                    id="imp-delimiter"
+                    className="input select"
+                    value={delimiterChoice}
+                    onChange={(e) => changeDelimiter(e.target.value as DelimiterChoice)}
+                    disabled={importing}
+                  >
+                    <option value="auto">Авто (определён: {delimiterLabel(table.delimiter)})</option>
+                    <option value=";">«;» — точка с запятой</option>
+                    <option value=",">«,» — запятая</option>
+                    <option value={'\t'}>Табуляция</option>
+                  </select>
+                  <div className="field__hint">
+                    Если колонки распознались неверно, выберите разделитель вручную — файл разберётся заново.
+                  </div>
+                </div>
+                <div className="import-file-info">
+                  <span>
+                    <strong>{table.fileName}</strong> · {formatRowsCount(table.dataRows.length)}
+                  </span>
+                  <span className="muted">
+                    Разделитель: {delimiterLabel(table.delimiter)} ·{' '}
+                    {table.hasHeader ? 'заголовок распознан' : 'заголовок не распознан — первая строка считается данными'}
+                  </span>
+                </div>
+              </>
             )}
           </section>
 
@@ -360,22 +430,30 @@ export function ImportWizard({
                 <div className="mapping-grid">
                   <div className="field field--compact">
                     <label className="field__label" htmlFor="imp-account">
-                      Счёт
+                      Счёт *
                     </label>
                     <select
                       id="imp-account"
                       className="input select"
                       value={accountId}
                       onChange={(e) => setAccountId(e.target.value)}
-                      disabled={importing}
+                      disabled={importing || activeAccounts.length === 0}
+                      aria-required
                     >
-                      <option value="">Без счёта</option>
+                      {accountMissing && (
+                        <option value="" disabled>
+                          {activeAccounts.length === 0 ? 'Нет активных счетов' : '— выберите счёт —'}
+                        </option>
+                      )}
                       {activeAccounts.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.name}
                         </option>
                       ))}
                     </select>
+                    <div className="field__hint">
+                      {accountError ?? 'Обязательно: импорт привязывается к счёту, чтобы одинаковые выписки разных счетов не считались дублями.'}
+                    </div>
                   </div>
                   <div className="field field--compact">
                     <label className="field__label" htmlFor="imp-default-category">
@@ -410,6 +488,15 @@ export function ImportWizard({
                     </div>
                   </div>
                 </div>
+
+                {accountError && (
+                  <div className="banner banner--info" role="status">
+                    {accountError}
+                  </div>
+                )}
+                <p className="muted small">
+                  Суммы из файла импортируются в BYN — базовой валюте семьи (курс 1, источник «base»).
+                </p>
 
                 <fieldset className="radio-group">
                   <legend className="field__label">Правило определения типа</legend>
@@ -497,7 +584,7 @@ export function ImportWizard({
                                     {r.type === 'expense' ? 'Расход' : 'Доход'}
                                   </span>
                                 </td>
-                                <td className="num nowrap">{formatMoney(r.amountMinor)}</td>
+                                <td className="num nowrap">{formatMoney(r.amountMinor, 'BYN')}</td>
                                 <td className="preview-desc">{r.description || <span className="muted">—</span>}</td>
                                 <td>
                                   {r.categoryName ?? <span className="muted">Без категории</span>}

@@ -220,6 +220,16 @@ export function EmptyState({ title, text, action }: { title: string; text?: Reac
   );
 }
 
+/** Предупреждение о неполной загрузке операций (сработал предохранитель пагинации). */
+export function TruncatedNote({ show }: { show?: boolean }) {
+  if (!show) return null;
+  return (
+    <p className="hint-box truncated-note" role="status">
+      Показаны не все операции: превышен предел загрузки. Итоги, графики и экспорт могут быть неполными.
+    </p>
+  );
+}
+
 export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="banner banner--error" role="alert">

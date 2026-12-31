@@ -60,7 +60,7 @@ export function AuthScreen({ onAuthed }: { onAuthed: (session: Session) => void 
           setNotice(
             'Проверьте почту и подтвердите регистрацию: мы отправили письмо со ссылкой на ' +
               trimmedEmail +
-              '. После подтверждения войдите в аккаунт.',
+              '. Перейдите по ссылке из письма — вход в приложение выполнится автоматически.',
           );
         }
       }
@@ -76,7 +76,7 @@ export function AuthScreen({ onAuthed }: { onAuthed: (session: Session) => void 
       <div className="auth-card card">
         <div className="auth-brand">
           <div className="brand-mark" aria-hidden="true">
-            ₽
+            Br
           </div>
           <div>
             <h1 className="auth-title">Семейный бюджет</h1>
