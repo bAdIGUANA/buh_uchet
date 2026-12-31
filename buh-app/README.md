@@ -33,7 +33,7 @@ npm run dev                  # http://localhost:5173
 Проверки:
 
 ```sh
-npm test -- --run            # unit-тесты (Vitest)
+npm test -- --run            # unit-тесты (Vitest, 7 файлов / 230 тестов)
 npm run build                # tsc --noEmit + production-сборка в dist/
 npm run preview              # локальный просмотр production-сборки
 ```
@@ -74,11 +74,15 @@ node tests/e2e/qa-browser-smoke.mjs    # собранное приложение
 
 ```
 buh-app/
-  docs/ARCHITECTURE.md   контракт MVP: модель данных, RLS/RPC, экраны, CSV
+  docs/ARCHITECTURE.md   контракт: модель данных, RLS/RPC, экраны, CSV, мультивалютность и отчёты
   docs/DEPLOY.md         настройка Supabase и GitHub Pages
-  docs/QA_REPORT.md      отчёт независимой проверки
+  docs/QA_REPORT.md      отчёт независимой проверки MVP + статус исправлений v1.1
+  docs/QA_UI.md          отчёт по интерфейсу/PWA и скриншоты в docs/screenshots/
   supabase/              SQL-миграции, Edge Function rates и README по базе
   src/                   React-приложение
+    lib/rates.ts         клиент курсов myfin.by (кэш, валидация, пересчёт в BYN)
+    lib/useRates.ts      хук загрузки/обновления курсов
+    components/RatesBlock.tsx  блок курсов USD/EUR/RUB на Обзоре и в Настройках
   tests/                 unit-тесты (Vitest), tests/sql (SQL-smoke), tests/e2e (браузерный smoke)
   public/                manifest, service worker, иконки
 ```
