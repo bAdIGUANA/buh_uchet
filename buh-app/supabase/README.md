@@ -1,9 +1,15 @@
 # Backend: Supabase для «Семейного бюджета»
 
-Здесь лежит единственная миграция MVP — `migrations/20261231000000_init.sql`.
-Она создаёт таблицы, ограничения, индексы, RLS, хелперы и RPC из
-`docs/ARCHITECTURE.md` (раздел 3). Всё бесплатно: достаточно проекта Supabase
-на плане Free.
+Здесь лежат миграции:
+- `migrations/20261231000000_init.sql` — базовая схема MVP: таблицы, ограничения,
+  индексы, RLS, хелперы и RPC из `docs/ARCHITECTURE.md` (раздел 3);
+- `migrations/20261231120000_multicurrency_rates.sql` — v1.1: базовая валюта
+  BYN, поля `base_amount_minor`/`exchange_rate`/`rate_date`/`rate_source` в
+  `transactions` и таблица `exchange_rates` для Edge Function `rates`
+  (`docs/ARCHITECTURE.md`, §8.1–8.2). Применяется **поверх** `init`.
+
+Всё бесплатно: достаточно проекта Supabase на плане Free (Edge Functions
+доступны и на Free — см. раздел 10).
 
 ## 1. Создание проекта
 
@@ -19,8 +25,10 @@
 1. В проекте откройте **SQL Editor → New query**.
 2. Скопируйте туда всё содержимое `migrations/20261231000000_init.sql`.
 3. Нажмите **Run**. Должно появиться `Success. No rows returned`.
-4. Проверьте: **Table Editor** должен показать таблицы `families`, `family_members`,
-   `accounts`, `categories`, `transactions`.
+4. Затем тем же способом выполните `migrations/20261231120000_multicurrency_rates.sql`
+   (если база уже на v1.1 — пропустите; повторно `init` на существующей схеме не запускайте).
+5. Проверьте: **Table Editor** должен показать таблицы `families`, `family_members`,
+   `accounts`, `categories`, `transactions`, `exchange_rates`.
 
 ### Вариант Б — Supabase CLI
 
@@ -37,8 +45,13 @@ npx supabase db push                               # применит migrations
 
 ```bash
 psql "postgresql://postgres:<DB_PASSWORD>@db.<project-ref>.supabase.co:5432/postgres" \
-  -f migrations/20261231000000_init.sql
+  -f migrations/20261231000000_init.sql \
+  -f migrations/20261231120000_multicurrency_rates.sql
 ```
+
+Порядок важен: `20261231120000_multicurrency_rates.sql` — инкрементальная
+миграция, она опирается на таблицы из `init`. На существующей базе v1.0
+достаточно применить только её.
 
 Миграция рассчитана на **чистый** проект (повторный запуск на уже применённой
 схеме упадёт на `create table`). Для чистой переустановки в тестовом проекте
@@ -84,9 +97,11 @@ VITE_SUPABASE_ANON_KEY=<anon public key>
 
 ## 5. Что создаётся
 
-Таблицы: `families`, `family_members`, `accounts`, `categories`, `transactions` —
-колонки и значения по умолчанию совпадают с контрактом. Суммы — целые копейки
-(`amount_minor bigint > 0`), валюта по умолчанию `RUB`.
+Таблицы: `families`, `family_members`, `accounts`, `categories`, `transactions`
+(+ `exchange_rates` в v1.1) — колонки и значения по умолчанию совпадают с
+контрактом. Суммы — целые копейки (`amount_minor bigint > 0`). В v1.1 базовая
+валюта — `BYN` (`families.currency default 'BYN'`), поддержаны валюты операций
+`BYN/USD/EUR/RUB`; подробности и проверка — в разделе 10.
 
 Ключевые ограничения:
 
@@ -543,3 +558,162 @@ rollback;
 - вручную: RLS включён на всех таблицах, у `anon` нет прав, `EXECUTE` на RPC и
   хелперах только у `authenticated`, все `security definer` функции имеют
   фиксированный `search_path`, составные FK соответствуют уникальным ключам.
+
+## 10. v1.1: BYN, мультивалютные операции и Edge Function `rates`
+
+### 10.1 Что меняет миграция `20261231120000_multicurrency_rates.sql`
+
+- `families.currency`: default `'BYN'`, существующие семьи переводятся в `BYN`.
+- `transactions.currency`: default `'BYN'`, допустимы только `BYN`, `USD`, `EUR`, `RUB`.
+- Новые колонки `transactions`:
+  - `base_currency` — всегда `'BYN'` (`CHECK base_currency = 'BYN'`);
+  - `base_amount_minor bigint > 0` — сумма в копейках BYN;
+  - `exchange_rate numeric(18,8) > 0` — BYN за 1 единицу валюты операции;
+  - `rate_date date not null default current_date`;
+  - `rate_source text not null default 'manual'`, допустимо `base` / `myfin.by` / `manual`.
+- Существующие операции (продакшена нет) переводятся 1:1 в BYN:
+  `currency='BYN'`, `base_currency='BYN'`, `base_amount_minor=amount_minor`,
+  `exchange_rate=1`, `rate_date=occurred_on`, `rate_source='base'`.
+- Формула проверяется CHECK-констрейнтом:
+  `base_amount_minor = round(amount_minor * exchange_rate)`.
+  Для BYN дополнительно: `exchange_rate = 1`, `base_amount_minor = amount_minor`,
+  `rate_source = 'base'`. Триггер `normalize_transaction_base` подставляет эти
+  значения для BYN, если колонки не переданы (явно неверные значения отклоняются
+  CHECK-ом). Для иностранной валюты `base_amount_minor`, `exchange_rate` и
+  `rate_source` обязательны.
+- `create_family` не менялся — создаёт семью с `currency='BYN'` через default.
+- Новая таблица `public.exchange_rates`: `id`, `rate_date`, `currency`
+  (`USD/EUR/RUB`), `base_currency` (`BYN`), `buy_rate`, `sell_rate`
+  (`numeric(18,8)`), `raw_unit` (1 или 100), `source` (`myfin.by`),
+  `fetched_at`, `UNIQUE (rate_date, currency, source)`. RLS включён, политик нет,
+  у `anon`/`authenticated` привилегий нет; `SELECT/INSERT/UPDATE/DELETE` выданы
+  только `service_role` (если роль есть в кластере — в Supabase есть).
+- Права `authenticated` на `transactions` (SELECT/INSERT/UPDATE/DELETE) не
+  менялись — новые колонки доступны через те же табличные гранты.
+
+### 10.2 Edge Function `rates` (курсы myfin.by)
+
+Файлы: `supabase/functions/rates/index.ts` (Deno, `Deno.serve`, supabase-js через
+`npm:@supabase/supabase-js@2`) и `supabase/functions/rates/parse.ts` (чистый
+парсер без Deno API, тестируется Vitest в `tests/rates.test.ts`).
+
+- Источник: `https://myfin.by/currency/minsk`, блок
+  `course-brief-info--best-courses`; для USD/EUR/RUB берутся первые два
+  `<span class="accent">` строки валюты: первый — «Сдать» (`buy`), второй —
+  «Купить» (`sell`). Для RUB страница котирует за 100 RUB (`raw_unit: 100`),
+  значения делятся на 100 (BYN за 1 RUB). Запрос идёт с браузерным
+  `User-Agent`, `Accept-Language: ru` и таймаутом 10 с.
+- Дата курса — сегодня в `Europe/Minsk` (`YYYY-MM-DD`).
+- Кэш в `exchange_rates`: если за сегодня по Минску есть все три валюты со
+  свежестью ≤ 15 минут — возвращаются они (`stale: false`); иначе запрос на
+  myfin.by, upsert по `(rate_date, currency, source)` и ответ. При ошибке
+  сети/парсинга возвращается последний сохранённый полный день с `stale: true`;
+  если сохранённых курсов нет — HTTP 502 `{ "error": "..." }`.
+- CORS: `OPTIONS` → 204, `Access-Control-Allow-Origin: *`,
+  `Access-Control-Allow-Methods: POST, OPTIONS`,
+  `Access-Control-Allow-Headers: authorization, x-apikey, content-type, x-client-info`.
+- JWT-проверка включена (Supabase `verify_jwt` по умолчанию `true`) — фронтенд
+  вызывает `supabase.functions.invoke('rates')` с access token пользователя.
+- Секреты не хранятся в коде: `SUPABASE_URL` и `SUPABASE_SERVICE_ROLE_KEY`
+  Edge Runtime подставляет сам; service role используется только внутри функции
+  для чтения/записи `exchange_rates`.
+
+Формат успешного ответа:
+
+```json
+{
+  "base": "BYN",
+  "source": "myfin.by",
+  "source_url": "https://myfin.by/currency/minsk",
+  "date": "2026-12-31",
+  "fetched_at": "2026-12-31T10:00:00.000Z",
+  "stale": false,
+  "rates": {
+    "USD": { "buy": 3.028, "sell": 3.039, "raw_unit": 1 },
+    "EUR": { "buy": 3.201, "sell": 3.212, "raw_unit": 1 },
+    "RUB": { "buy": 0.034713, "sell": 0.03636, "raw_unit": 100 }
+  }
+}
+```
+
+Деплой (из `buh-app/`):
+
+```bash
+npx supabase login
+npx supabase link --project-ref <project-ref>
+npx supabase db push                         # применит обе миграции по порядку
+npx supabase functions deploy rates          # verify_jwt = true по умолчанию
+```
+
+Локальный запуск (нужен Docker):
+
+```bash
+# .env.local / .env для функции: SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY
+npx supabase functions serve rates --env-file .env.local
+# проверка (нужен JWT пользователя в Authorization, т.к. verify_jwt=true):
+curl -i -X POST http://localhost:54321/functions/v1/rates \
+  -H "Authorization: Bearer <USER_ACCESS_TOKEN>" -H "apikey: <ANON_KEY>"
+```
+
+`SUPABASE_SERVICE_ROLE_KEY` — секрет: не коммитить, не класть во фронтенд
+(`VITE_*`), при локальной проверке хранить только в `.env.local`.
+
+### 10.3 SQL-проверка v1.1 (SQL Editor / psql)
+
+```sql
+-- 1) Дефолты и create_family: семья в BYN, операция BYN заполняется триггером.
+begin;
+select set_config('request.jwt.claim.sub', '<USER_UUID>', true);
+set local role authenticated;
+select id as family_id, currency from public.create_family('Тест', 'Я') \gset
+-- currency должен быть 'BYN'; family_id используется ниже
+insert into public.transactions (family_id, type, amount_minor)
+values (:'family_id', 'expense', 12345);
+select currency, base_currency, amount_minor, base_amount_minor,
+       exchange_rate, rate_source
+from public.transactions where family_id = :'family_id';
+-- ожидается: BYN | BYN | 12345 | 12345 | 1 | base
+
+-- 2) Иностранная валюта: формула base_amount_minor = round(amount_minor * exchange_rate).
+insert into public.transactions
+  (family_id, type, amount_minor, currency, base_amount_minor, exchange_rate, rate_date, rate_source)
+values (:'family_id', 'expense', 10000, 'USD', 30280, 3.028, date '2026-12-31', 'myfin.by');
+-- Ошибка CHECK transactions_base_amount_formula_check (ожидаемо):
+insert into public.transactions
+  (family_id, type, amount_minor, currency, base_amount_minor, exchange_rate, rate_date, rate_source)
+values (:'family_id', 'expense', 10000, 'USD', 99999, 3.028, date '2026-12-31', 'myfin.by');
+
+-- 3) exchange_rates: authenticated не имеет доступа (permission denied),
+--    service_role/postgres — имеет.
+select count(*) from public.exchange_rates;  -- ERROR: permission denied
+rollback;
+```
+
+```sql
+-- 4) От имени service_role/postgres (SQL Editor под postgres):
+insert into public.exchange_rates (rate_date, currency, buy_rate, sell_rate, raw_unit)
+values (current_date, 'USD', 3.028, 3.039, 1)
+on conflict (rate_date, currency, source) do update
+  set buy_rate = excluded.buy_rate, sell_rate = excluded.sell_rate,
+      raw_unit = excluded.raw_unit, fetched_at = now();
+select * from public.exchange_rates order by rate_date desc, currency;
+```
+
+### 10.4 Что проверено локально, а что нет (v1.1)
+
+- Миграция проверена на PostgreSQL 17 (локальный кластер, mock `auth`):
+  применение поверх `init` с существующими RUB-семьями/операциями
+  (конвертация в BYN 1:1) и на чистой БД; `create_family` возвращает `BYN`;
+  вставка BYN (по умолчанию и явно), USD и RUB от `authenticated` с корректной
+  формулой; отклонение неверной формулы, неверных BYN-правил, неподдерживаемой
+  валюты, `base_currency <> 'BYN'`, неизвестного `rate_source`; `UPDATE` с
+  пересчётом; `authenticated` не читает и не пишет `exchange_rates`;
+  `service_role` — читает/пишет.
+- Парсер `parse.ts` проверен Vitest на фикстуре и на реальном сохранённом HTML
+  `https://myfin.by/currency/minsk` (2026-12-31): USD 3.028 / 3.039,
+  EUR 3.201 / 3.212, RUB 3.4713 / 3.636 за 100 → 0.034713 / 0.03636 за 1.
+- **Не проверено локально:** запуск Edge Function в Deno/Supabase Runtime
+  (в окружении нет Docker/Deno/Supabase CLI), реальный вызов
+  `functions/v1/rates` с JWT, сетевой доступ к myfin.by из Supabase (регион
+  функции), фактический upsert через supabase-js и поведение CORS в браузере.
+  Это нужно проверить после деплоя на реальном проекте Supabase.
