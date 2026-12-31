@@ -33,19 +33,19 @@ npm run dev                  # http://localhost:5173
 Проверки:
 
 ```sh
-npm test -- --run            # unit-тесты (Vitest, 7 файлов / 230 тестов)
+npm test -- --run            # unit-тесты (Vitest, 8 файлов / 238 тестов)
 npm run build                # tsc --noEmit + production-сборка в dist/
 npm run preview              # локальный просмотр production-сборки
 ```
 
-Дополнительные проверки (опционально, см. `docs/QA_REPORT.md`):
+Дополнительные проверки (опционально, см. `docs/QA_V1_1.md`):
 
 ```sh
 bash tests/sql/run_local_smoke.sh      # RLS/RPC/ограничения на локальном PostgreSQL 17 (mock auth, временная БД)
 node tests/e2e/qa-browser-smoke.mjs    # собранное приложение в headless Chrome с mock Supabase (нужен Chrome)
 ```
 
-Первый запуск SQL-smoke требует локальный PostgreSQL 17 на `PGHOST`/`PGPORT` (по умолчанию — сокет и порт 55432 из QA-окружения; переопределяются переменными `PGHOST`, `PGPORT`, `PG_BIN`). Результаты независимой проверки, известные ограничения и что ещё нужно проверить на реальном Supabase/iPhone — в [docs/QA_REPORT.md](docs/QA_REPORT.md).
+Первый запуск SQL-smoke требует локальный PostgreSQL 17 на `PGHOST`/`PGPORT` (по умолчанию — сокет и порт 55432 из QA-окружения; переопределяются переменными `PGHOST`, `PGPORT`, `PG_BIN`). Результаты независимой проверки v1.1, известные ограничения и что ещё нужно проверить на реальном Supabase/iPhone — в [docs/QA_V1_1.md](docs/QA_V1_1.md); отчёты по MVP — [docs/QA_REPORT.md](docs/QA_REPORT.md) и [docs/QA_UI.md](docs/QA_UI.md), по backend — [docs/QA_BACKEND.md](docs/QA_BACKEND.md).
 
 ## База данных (Supabase)
 
@@ -76,8 +76,10 @@ node tests/e2e/qa-browser-smoke.mjs    # собранное приложение
 buh-app/
   docs/ARCHITECTURE.md   контракт: модель данных, RLS/RPC, экраны, CSV, мультивалютность и отчёты
   docs/DEPLOY.md         настройка Supabase и GitHub Pages
+  docs/QA_V1_1.md        отчёт независимой проверки v1.1 (актуальный)
+  docs/QA_BACKEND.md     отчёт по SQL/RLS/RPC
   docs/QA_REPORT.md      отчёт независимой проверки MVP + статус исправлений v1.1
-  docs/QA_UI.md          отчёт по интерфейсу/PWA и скриншоты в docs/screenshots/
+  docs/QA_UI.md          отчёт по интерфейсу/PWA; скриншоты в docs/screenshots/ (v1) и docs/screenshots-v1.1/ (актуальные)
   supabase/              SQL-миграции, Edge Function rates и README по базе
   src/                   React-приложение
     lib/rates.ts         клиент курсов myfin.by (кэш, валидация, пересчёт в BYN)
