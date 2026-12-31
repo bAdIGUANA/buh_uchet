@@ -234,6 +234,12 @@ describe('v1.1: агрегации по base_amount_minor', () => {
     ];
     const range = { start: '2026-12-01', end: '2026-12-31' };
     expect(filterByPaidBy(list, 'all', members)).toHaveLength(5);
+    expect(filterByPaidBy(list, 'joint', members)).toHaveLength(5);
+    expect(rangeSummary(list, categories, members, range, 'joint').totals).toEqual({
+      expenses: 1000,
+      income: 500,
+      balance: -500,
+    });
     expect(filterByPaidBy(list, 'u1', members).map((t) => t.amount_minor)).toEqual([100]);
     expect(filterByPaidBy(list, 'none', members).map((t) => t.amount_minor)).toEqual([300, 400]);
     expect(hasUnassignedAuthor(list, members)).toBe(true);

@@ -28,8 +28,8 @@ export interface DateRange {
   end: string;
 }
 
-/** Фильтр по автору операции: все, только без автора, или конкретный участник. */
-export type PaidByFilter = 'all' | 'none' | (string & {});
+/** Фильтр по автору операции: все (all/joint), только без автора, или конкретный участник. */
+export type PaidByFilter = 'all' | 'joint' | 'none' | (string & {});
 
 export const UNCATEGORIZED_LABEL = 'Без категории';
 export const UNASSIGNED_LABEL = 'Не указано';
@@ -59,7 +59,7 @@ export function filterByPaidBy<T extends Pick<AnalyticsTx, 'paid_by'>>(
   paidBy: PaidByFilter,
   members: AnalyticsMember[],
 ): T[] {
-  if (paidBy === 'all') return txs;
+  if (paidBy === 'all' || paidBy === 'joint') return txs;
   if (paidBy === 'none') {
     const known = new Set(members.map((m) => m.user_id));
     return txs.filter((tx) => !tx.paid_by || !known.has(tx.paid_by));
