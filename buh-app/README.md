@@ -11,7 +11,8 @@
 - Вход по email/паролю; семья создаётся за минуту или подключается по коду приглашения.
 - Общий семейный журнал: счета, категории расходов/доходов, кто потратил.
 - Ручной ввод и редактирование операций, фильтры и поиск по операциям.
-- Обзор и отчёты за месяц: итоги, категории, участники, график по дням.
+- Базовая валюта — белорусский рубль (BYN). Наличные можно вносить в BYN, USD, EUR или RUB: сумма пересчитывается в BYN по лучшему курсу «сдать» с myfin.by, курс и дата курса сохраняются в операции. При открытии приложения курсы обновляются автоматически (Edge Function `rates` с кэшем на 15 минут и резервным последним курсом).
+- Отчёты за неделю и месяц: общий отчёт и разбивка по каждому участнику (кто сколько потратил), категории, график по дням.
 - Импорт банковской выписки CSV с сопоставлением колонок, предпросмотром и защитой от дублей.
 - Экспорт операций в CSV (открывается в Excel и импортируется обратно).
 - Устанавливается как приложение на iPhone, работает в светлой и тёмной теме.
@@ -49,10 +50,19 @@ node tests/e2e/qa-browser-smoke.mjs    # собранное приложение
 ## База данных (Supabase)
 
 1. Создайте бесплатный проект на https://supabase.com.
-2. Выполните `supabase/migrations/20261231000000_init.sql` в SQL Editor.
-3. В **Project Settings → API** возьмите `Project URL` и `anon public key`.
-4. Для простоты можно выключить `Confirm email` в **Authentication → Providers → Email**.
-5. Подробности, проверка RLS и RPC — в [supabase/README.md](supabase/README.md).
+2. В SQL Editor выполните по порядку:
+   - `supabase/migrations/20261231000000_init.sql`
+   - `supabase/migrations/20261231120000_multicurrency_rates.sql`
+3. Задеплойте Edge Function курсов (нужен [Supabase CLI](https://supabase.com/docs/guides/cli), один раз):
+   ```sh
+   supabase login
+   supabase link --project-ref <project-ref>
+   supabase functions deploy rates
+   ```
+   Отдельные секреты не нужны: `SUPABASE_URL` и `SUPABASE_SERVICE_ROLE_KEY` Edge Runtime подставляет сам. Function вызывает `https://myfin.by/currency/minsk` и кэширует курсы в таблице `exchange_rates`.
+4. В **Project Settings → API** возьмите `Project URL` и `anon public key`.
+5. В **Authentication → URL Configuration** укажите `Site URL` и `Redirect URLs` (адрес GitHub Pages и `http://localhost:5173/` для локальной разработки). Если включён `Confirm email`, ссылка из письма после подтверждения возвращает в приложение с активной сессией. Для простоты можно выключить `Confirm email` в **Authentication → Providers → Email**.
+6. Подробности, проверка RLS/RPC и Edge Function — в [supabase/README.md](supabase/README.md).
 
 `service_role` key никогда не используется во фронтенде. Anon key публичный, доступ ограничен RLS.
 
@@ -67,7 +77,7 @@ buh-app/
   docs/ARCHITECTURE.md   контракт MVP: модель данных, RLS/RPC, экраны, CSV
   docs/DEPLOY.md         настройка Supabase и GitHub Pages
   docs/QA_REPORT.md      отчёт независимой проверки
-  supabase/              SQL-миграция и README по базе
+  supabase/              SQL-миграции, Edge Function rates и README по базе
   src/                   React-приложение
   tests/                 unit-тесты (Vitest), tests/sql (SQL-smoke), tests/e2e (браузерный smoke)
   public/                manifest, service worker, иконки

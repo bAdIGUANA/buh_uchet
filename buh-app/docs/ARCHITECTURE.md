@@ -248,3 +248,61 @@ Anon key публичный (защита через RLS), service_role нигд
 - `frontend`: `buh-app/` приложение и тесты, кроме `supabase/**`.
 - `qa` (подключается после первой интеграции): независимая проверка, тесты, приёмка.
 - Все работают только в `buh-app/`; не трогают файлы корня. Общение через `team_message`, задачи через общий борд. После завершения — отчёт лиду с перечнем файлов и команд проверки.
+
+## 8. Изменения v1.1: базовая валюта BYN, курсы myfin.by, недельные и персональные отчёты
+
+### 8.1 Базовая валюта и мультивалютные операции
+
+- Базовая валюта семьи — **BYN** (белорусский рубль). `families.currency` по умолчанию `'BYN'`; `create_family` создаёт семью в BYN. Все итоги, графики и отчёты считаются по `base_amount_minor` в BYN.
+- Поддерживаемые валюты операции: `BYN`, `USD`, `EUR`, `RUB` (`BYN` — базовая, без конвертации).
+- В `transactions` добавляются поля:
+  - `base_currency text not null default 'BYN' check (base_currency = 'BYN')`
+  - `base_amount_minor bigint not null check (base_amount_minor > 0)` — сумма в копейках BYN
+  - `exchange_rate numeric(18,8) not null check (exchange_rate > 0)` — BYN за 1 единицу валюты операции
+  - `rate_date date not null default current_date` — дата курса
+  - `rate_source text not null default 'manual' check (rate_source in ('base','myfin.by','manual'))`
+  - `currency` ограничить `('BYN','USD','EUR','RUB')`, default `'BYN'`.
+  - Формула: `base_amount_minor = round(amount_minor * exchange_rate)`. Для BYN: `exchange_rate = 1`, `base_amount_minor = amount_minor`, `rate_source = 'base'`. Желательно CHECK-констрейнтом/триггером гарантировать формулу и правило BYN.
+  - Миграция существующих данных (продакшена нет): перевести существующие семьи/операции в BYN 1:1 (`base_amount_minor = amount_minor`, `exchange_rate = 1`, `base_currency = 'BYN'`, `rate_source = 'migration'` или `'base'`); новые дефолты — BYN.
+  - Импорт CSV: операции считаются в BYN (`currency='BYN'`, `base_*`, `rate=1`, `rate_date=occurred_on`, `rate_source='base'`).
+  - При редактировании иностранной операции, если сумма или валюта не изменились — сохранять текущий сохранённый курс; если изменились — пересчитать по актуальному курсу (сегодняшняя дата).
+
+### 8.2 Курсы myfin.by
+
+- Источник: `https://myfin.by/currency/minsk`, блок `course-brief-info--best-courses` (лучшие курсы). Для USD/EUR/RUB: значения «Сдать» (банк покупает валюту — используется для оценки наличной валюты) и «Купить». Для RUB на странице курс за 100 RUB (`multiplier: 100`) → нормализуем к BYN за 1 единицу (делим на 100).
+- Таблица `exchange_rates`:
+  - `id uuid pk`, `rate_date date not null`, `currency text not null check (currency in ('USD','EUR','RUB'))`, `base_currency text not null default 'BYN'`, `buy_rate numeric(18,8) not null`, `sell_rate numeric(18,8) not null`, `raw_unit integer not null default 1`, `source text not null default 'myfin.by'`, `fetched_at timestamptz not null default now()`, `unique (rate_date, currency, source)`.
+  - RLS включён; прямой доступ клиентам не нужен (чтение/запись делает Edge Function через service role). При необходимости можно разрешить SELECT authenticated.
+- Edge Function `supabase/functions/rates/index.ts` (Deno, Supabase Edge Functions, JWT-проверка включена):
+  - парсит HTML myfin.by с браузерным User-Agent; чистая функция парсинга в `supabase/functions/rates/parse.ts` (тестируемая без Deno API);
+  - дата курса — сегодня в `Europe/Minsk` (`YYYY-MM-DD`);
+  - кэш: если за сегодня в `exchange_rates` есть запись со свежестью ≤ 15 минут — вернуть из БД; иначе запросить myfin.by (таймаут ~10 с), upsert в БД, вернуть; при ошибке сети/парсинга — вернуть последний сохранённый курс с `stale: true`, если совсем нет данных — HTTP 502 с `{error}`;
+  - CORS: `OPTIONS` + `Access-Control-Allow-Origin: *`, методы `POST, OPTIONS`, заголовки `authorization, x-apikey, content-type, x-client-info`;
+  - успешный ответ JSON:
+    ```json
+    {
+      "base": "BYN",
+      "source": "myfin.by",
+      "source_url": "https://myfin.by/currency/minsk",
+      "date": "2026-12-31",
+      "fetched_at": "2026-12-31T10:00:00.000Z",
+      "stale": false,
+      "rates": {
+        "USD": { "buy": 3.028, "sell": 3.039, "raw_unit": 1 },
+        "EUR": { "buy": 3.201, "sell": 3.212, "raw_unit": 1 },
+        "RUB": { "buy": 0.034713, "sell": 0.03636, "raw_unit": 100 }
+      }
+    }
+    ```
+    `buy`/`sell` — числа BYN за 1 единицу валюты; `buy` используется для конвертации (сдать валюту).
+- Frontend: при загрузке приложения/обновлении страницы вызывает `supabase.functions.invoke('rates')` (нужен access token); кэширует последний ответ в `localStorage` (BYN-операции работают и без курсов); при недоступности показывает предупреждение и дату последнего курса, поля иностранной валюты блокирует, если курса нет; можно добавить кнопку «Обновить курс». В форме операции выбор валюты `BYN/USD/EUR/RUB`, для иностранной — предпросмотр `≈ X BYN по курсу myfin.by на DD.MM.YYYY`. В интерфейсе — компактный блок курсов (сдать) на дашборде/в настройках.
+- Отображение: `formatMoney(minor, currency='BYN')`; BYN отображать как `Br`/`BYN` (русские числа), суммы в списках — исходная валюта, для иностранных дополнительно `≈ BYN`; итоги/отчёты — BYN.
+
+### 8.3 Отчёты по участникам и недельный совместный отчёт
+
+- `src/lib/dates.ts`: функции недели (понедельник–воскресенье, локальные даты): `startOfWeekIso(date)`, `endOfWeekIso(date)`, `weekRangeLabel(start,end)` («30 дек — 5 янв 2027»), `currentWeekRange(now)`, `shiftWeek(start, delta)`.
+- `Reports.tsx`: переключатель периода **Неделя / Месяц** (навигация ‹ ›, по умолчанию «Неделя»); переключатель отчёта **Совместный отчёт** + каждый участник семьи (+ «Без автора», если есть операции без `paid_by`). Для выбранного участника — только его итоги/категории/график; для совместного — итоги семьи, категории, разбивка по участникам, график по дням (для недели — 7 дней Пн–Вс).
+- Ежедневный график: для месяца — по дням месяца; для недели — 7 столбцов Пн–Вс.
+- Итоги и все агрегации в `analytics.ts` — по `base_amount_minor`; экспорт CSV тоже должен корректен для BYN (см. ограничения в DEPLOY/README).
+- На дашборде желателен компактный блок «Итоги недели» (расходы/доходы/баланс за текущую неделю) с переходом в отчёт за неделю.
+- Тесты: обновить существующие unit/e2e-тесты под BYN/base_amount_minor; добавить тесты конвертации, недельных диапазонов, отчётов по участникам, парсера myfin.by (фикстура HTML), обновить mock Supabase в e2e (поле курсов `functions/v1/rates`).
